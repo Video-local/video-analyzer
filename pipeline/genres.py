@@ -4,9 +4,10 @@
 analyzer 는 시작할 때 export() 를 MinIO config/genres.json 에 쓰고 (pipeline/store.py), api 는 그 파일을 읽어 쓴다.
 
 요청(/jobs, CLI)은 genre 와 그 장르의 context 를 준다 (api/jobs/schemas.py 가 모양을 검사).
-    lol:   {match, set, terms_extra, cut_fixes}  → header.match·set, asr.terms_extra, context.cut_fixes
-    drama: {tmdb_query, episode, cut_fixes, speaker_labels} → header.tmdb_query·episode (드라마 header 단계가 TMDB 를 부른다),
-                                                   vlm·highlights.cut_fixes, voice.labels
+    lol:   {match, set, terms_extra, review}  → header.match·set, asr.terms_extra
+    drama: {tmdb_query, episode, review}       → header.tmdb_query·episode (드라마 header 단계가 TMDB 를 부른다)
+    review(두 장르): 사람 검수 전체 (고친 컷 · 대사 · 추가한 대사). 단계 설정이 아니라 run_pipeline 이 work/review.json 에 두고
+    analyzer.json 을 만들 때 적용한다 (pipeline/review.py). 뒤 단계는 analyzer.json(bundle.build)을 읽는다.
 드라마의 다른 단계(characters 배우 사진, asr 이름 교정, analyzer.json 헤더)는 work/header.json 을 읽는다.
 """
 
@@ -133,17 +134,9 @@ def _from_context(genre: str, c: dict) -> dict[str, dict]:
             out["header"] = {"match": c.get("match"), "set": c.get("set")}
         if c.get("terms_extra"):
             out["asr"] = {"terms_extra": c["terms_extra"]}
-        if c.get("cut_fixes"):
-            out["context"] = {"cut_fixes": c["cut_fixes"]}
         return out
     if genre == "drama":
-        out = {"header": {"tmdb_query": c.get("tmdb_query"), "episode": c.get("episode")}}
-        if c.get("speaker_labels") is not None:  # 사람이 정한 말한 사람 → voice 이름표
-            out["voice"] = {"labels": c["speaker_labels"]}
-        if c.get("cut_fixes") is not None:  # 사람이 고친 컷 → 컷 설명·추천 장면 경계·analyzer.json 장면 (LoL 은 context)
-            out["vlm"] = {"cut_fixes": c["cut_fixes"]}
-            out["highlights"] = {"cut_fixes": c["cut_fixes"]}
-        return out
+        return {"header": {"tmdb_query": c.get("tmdb_query"), "episode": c.get("episode")}}
     return {}
 
 
@@ -176,8 +169,8 @@ def export() -> dict:
 
 
 # 장르마다 요청 context 에 받는 칸 (api/jobs/schemas.py 와 같아야 한다)
-CONTEXT_KEYS = {"lol": ["match", "set", "terms_extra", "cut_fixes"],
-                "drama": ["tmdb_query", "episode", "cut_fixes", "speaker_labels"]}
+CONTEXT_KEYS = {"lol": ["match", "set", "terms_extra", "review"],
+                "drama": ["tmdb_query", "episode", "review"]}  # review: 사람 검수 전체 (단계 설정이 아님, pipeline/review.py)
 
 
 def slug(value) -> str:

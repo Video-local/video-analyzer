@@ -42,9 +42,9 @@ class DramaBundleTest(unittest.TestCase):
             make(root)
             d = bundle.build(root, META)
             files = bundle.files(root, META)
-        self.assertEqual(d["schema_version"], "3.5.0")
+        self.assertEqual(d["schema_version"], "3.6.0")
         h = d["header"]
-        self.assertEqual(list(h), ["video", "show", "segment_types"])  # 영상 · 작품 기본 정보 · 필드 설명서만
+        self.assertEqual(list(h), ["video", "show", "review", "segment_types"])  # 영상 · 작품 기본 정보 · 검수 적용 집계 · 필드 설명서만
         self.assertEqual(h["video"], {"id": "ep1", "genre": "drama", "range": {"from_sec": 0, "to_sec": 30}})
         self.assertEqual(h["show"], {"tmdb_id": 9, "name": "작품", "episode": 1, "episode_title": None})
         self.assertEqual(set(h["segment_types"]), {"cut", "line"})
@@ -72,7 +72,7 @@ class DramaBundleTest(unittest.TestCase):
                                                        for s in ("preprocess", "segments", "asr", "characters")])
 
     def test_cut_fixes(self):
-        """사람이 고친 컷: 장면은 고친 컷으로, cuts.json 은 원래 전환, 인물은 얼굴 시각으로. 지난 highlights 설정도 읽는다."""
+        """사람이 고친 컷: 장면은 고친 컷으로, cuts.json 은 원래 전환, 인물은 얼굴 시각으로. review.json 이 없는 예전 결과는 지난 highlights 설정도 읽는다."""
         fixes = [{"transition_id": 1, "orig_start_sec": 10.0, "orig_kind": "cut", "removed": True},
                  {"transition_id": None, "start_sec": 25.0, "end_sec": 25.0, "kind": "cut"}]
         with tempfile.TemporaryDirectory() as tmp:
@@ -88,11 +88,11 @@ class DramaBundleTest(unittest.TestCase):
             chars = json.loads((work / "characters.json").read_text(encoding="utf-8"))
             chars["result"]["faces"][1]["times"] = [5.0, 27.0]
             (work / "characters.json").write_text(json.dumps(chars), encoding="utf-8")
-            d = bundle.build(root, META, cut_fixes=fixes)
+            d = bundle.build(root, META, review={"cut_fixes": fixes})
             (work / "highlights.json").write_text(json.dumps({"stage": "highlights", "params": {"cut_fixes": fixes},
                                                               "result": {"candidates": [], "error": "LLM 없음"}}), encoding="utf-8")
-            again = bundle.build(root, META)  # 설정을 안 주면 지난 highlights 의 cut_fixes
-            plain = bundle.build(root, META, cut_fixes=[])
+            again = bundle.build(root, META)  # review.json 이 없는 예전 결과는 지난 highlights 설정의 cut_fixes
+            plain = bundle.build(root, META, review={"cut_fixes": []})
             original = bundle.files(root, META)["cuts.json"]["transitions"]
         cuts = d["segments"]
         self.assertEqual([(c["fields"]["from_sec"], c["fields"]["to_sec"]) for c in cuts], [(0, 19.5), (20.0, 25.0), (25.0, 30)])

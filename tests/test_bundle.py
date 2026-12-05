@@ -53,7 +53,7 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(live["fields"]["signals"]["gold_diff"][-1], 500.0)
         self.assertEqual(d["header"]["context"], {"match": {"league": "LCK"}})
         self.assertNotIn("run_log", d)
-        self.assertEqual(d["schema_version"], "2.2.0")
+        self.assertEqual(d["schema_version"], "2.3.0")
         h = d["header"]  # api 가 analyzer.json 만 읽으므로 넣는 것
         self.assertEqual(h["stages"], [{"stage": s, "elapsed_sec": None} for s in ("header", "preprocess", "asr", "timeline", "context")])
         self.assertEqual((h["transitions"], h["screen"], h["shorts"], h["timeline_events"]), ([], {}, {}, []))

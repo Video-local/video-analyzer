@@ -3,7 +3,8 @@
 대사가 없는 행동(싸움·추격·포옹·우는 장면)도 하이라이트 재료가 되게 하려는 단계. 이미 분석된 결과(컷 · 대사 · 얼굴로 맞춘 인물)를
 그대로 쓰고, 영상에서는 컷마다 프레임만 읽는다 (frame_every_sec 마다 한 장, 짧은 컷은 가운데 한 장).
 
-- 컷은 analyzer.json 의 컷(사람이 고친 컷 cut_fixes 가 있으면 반영한 것)이다. 결과는 컷 시각으로 analyzer.json 에 붙는다.
+- 컷 · 대사는 analyzer.json(bundle.build: 사람 검수 work/review.json 을 적용한 것, 고친 컷 · 고친 문장 · 지운 대사 빼고 · 추가한 대사)이다.
+  결과는 컷 시각으로 analyzer.json 에 붙는다.
 - 연속 컷 chunk_size 개를 한 요청으로 보낸다. 묶음 경계에서 same_as_prev 를 판단하게 바로 앞 컷 하나를 참고로 같이 보낸다.
 - 요청마다 앞에 작품 정보(작품·회차·장르·줄거리·이번 회 줄거리·이번 회 등장인물)를 붙인다 (header 단계 결과).
 - 지난 답은 컷마다 둔다 (work/vlm_llm.json). 컷 열쇠(보내는 글·인물 이름·프레임·앞 컷·작품 정보·프롬프트)가 같으면 다시 쓰고,
@@ -40,7 +41,6 @@ DEFAULT_PARAMS = {
     "llm_model": llm.DEFAULT_MODEL,
     "media_resolution": "MEDIA_RESOLUTION_LOW",
     "thinking_level": "low",
-    "cut_fixes": None,          # 사람이 고친 컷. 주면 work/cut_fixes.json 에 두고 쓴다. None 이면 저장된 것 (drama/bundle.saved_cut_fixes)
 }
 
 SYSTEM_PROMPT = """너는 드라마 장면 기록 담당이다. 입력은 [작품 정보]와, 한 회차에서 연속된 컷 여러 개, 그리고 그 바로 앞 컷 하나(context)다.
@@ -81,9 +81,7 @@ def run(video: Path, work_dir: Path, params: dict | None = None, client=None) ->
     p = {**DEFAULT_PARAMS, **(params or {})}
     if not stage_path(work_dir, "segments").exists():
         raise FileNotFoundError("vlm 은 work/segments.json 이 필요합니다 (segments 단계 먼저)")
-    if p["cut_fixes"] is not None:
-        bundle.save_cut_fixes(work_dir, p["cut_fixes"])
-    data = bundle.build(work_dir)  # 고친 컷은 work/cut_fixes.json (analyzer.json 과 같은 컷)
+    data = bundle.build(work_dir)  # 사람 검수를 적용한 analyzer.json 과 같은 컷 · 대사
     cuts = [c for c in data.get("segments") or [] if c.get("type") == "cut"]
     people = bundle.characters(work_dir)
     names = {c["id"]: _name(c) for c in people}
@@ -166,8 +164,7 @@ def _ask_and_check(gem, video, size, chunk, context, out, names, about, p, usage
 
 
 def _params(p: dict) -> dict:
-    return {k: v for k, v in p.items() if k != "cut_fixes"} | {"prompt_version": PROMPT_VERSION,
-                                                              "cut_fixes": len(p["cut_fixes"] or [])}
+    return p | {"prompt_version": PROMPT_VERSION}
 
 
 def _name(c: dict) -> str:
@@ -203,7 +200,7 @@ def _lines(cut: dict, names: dict[str, str]) -> list[str]:
     for ln in cut.get("children") or []:
         f = ln.get("fields") or {}
         who = names.get((f.get("speaker") or {}).get("id") or "")
-        text = (f.get("subtitle") or {}).get("text") or f.get("text") or ""  # 한국어가 아닌 대사는 화면 한국어 자막 (subtitles 단계)
+        text = bundle.line_text(f)  # 사람이 고친 문장 > 한국어가 아닌 대사는 화면 한국어 자막 (subtitles 단계) > 받아쓰기
         out.append(f"{who}: {text}" if who else text)
     return out
 

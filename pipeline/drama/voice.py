@@ -10,14 +10,15 @@
    ② 짧은 대사(short_sec 아래)는 묶기에서 빼고, 묶음이 정해진 뒤 가장 가까운 묶음에 붙인다 (attach_sim 이상일 때만).
       앞뒤 대사와 섞지 않는다: 대화는 번갈아 말해서 앞뒤가 다른 사람인 경우가 많다
    ③ 코사인 평균 연결로 묶고(threshold) → 묶음 중심 → 각 대사를 가장 가까운 중심으로 다시 배정 (refine_iters 번)
-3. 이름: 사람이 정한 이름(labels) > 얼굴 표 > 모름.
-   - labels: api 가 대사 검수에서 사람이 정한 말한 사람을 {start_sec, end_sec, speaker} 로 넘긴다 (asr 을 다시 돌리면
-     대사 번호가 바뀌므로 시각으로 대사를 찾는다). 묶음 안 사람 표의 다수결.
+3. 이름: 사람이 정한 이름 > 얼굴 표 > 모름.
+   - 사람이 정한 이름: analyzer.json(bundle.build) 대사의 speaker source human (사람 검수 work/review.json, 12-06 전에는
+     단계 설정 labels 로 따로 받았다). 묶음 안 사람 표의 다수결.
+   대사는 analyzer.json 대사 그대로다: 고친 시간으로 지문을 뽑고, 지운 대사는 빼고, 사람이 추가한 대사도 넣는다.
    - 얼굴 표: bundle 이 얼굴로 정한 말한 사람(화면에 배우를 맞춘 사람이 한 명만). 묶음 안에 face_min_votes 표 이상이고
      face_min_share 이상 같은 사람일 때만. 얼굴을 엄격하게(점수·길이) 걸러도 정확도가 오르지 않아(반응 숏은 오래 보여도 틀림)
      한 표로만 쓴다 (12-01 1·16화 시험).
    - 증거가 없는 묶음은 가까운 묶음 이름을 빌리지 않고 모름 (None).
-결과 work/voice.json: 묶음 {id, size, speaker, source(human·face), votes} · 대사 {line_id, group, speaker, source, sim}.
+결과 work/voice.json: 묶음 {id, size, speaker, source(human·face), votes} · 대사 {line_id(analyzer.json 대사 id), group, speaker, source, sim}.
 analyzer.json 대사 speaker {id, source(human · voice · face), score} · voice_group voice-NN (drama/bundle).
 """
 
@@ -44,7 +45,6 @@ DEFAULT_PARAMS = {
     "attach_sim": 0.5,       # 짧은 대사를 묶음에 붙일 최소 코사인 유사도
     "face_min_votes": 2,     # 얼굴 표로 이름을 붙일 최소 표 수
     "face_min_share": 0.7,   # 그 이름이 얼굴 표에서 차지해야 하는 비율
-    "labels": None,          # 사람이 정한 말한 사람 [{start_sec, end_sec, speaker}] (api 가 넘김). None 이면 저장된 것
 }
 
 
@@ -56,12 +56,14 @@ def run(video: Path, work_dir: Path, params: dict | None = None, embedder=None) 
     work = work_dir / "work"
     if not stage_path(work_dir, "asr").exists() or not (work / "audio.wav").exists():
         raise FileNotFoundError("voice 는 work/asr.json 과 work/audio.wav 가 필요합니다 (preprocess · asr 먼저)")
-    if p["labels"] is not None:
-        save_labels(work, p["labels"])
-    labels = saved_labels(work)
-    data = bundle.build(work_dir, voice=False)  # 얼굴 표는 얼굴로만 정한 말한 사람 (voice 결과를 섞지 않음)
-    lines = [{"id": int(ln["id"].split("-")[-1]), "a": ln["fields"]["from_sec"], "b": ln["fields"]["to_sec"],
-              "face": (ln["fields"].get("speaker") or {}).get("id")} for c in data.get("segments") or [] for ln in c.get("children") or []]
+    data = bundle.build(work_dir, voice=False)  # 말한 사람은 사람이 정한 것 · 얼굴로 정한 것만 (voice 결과를 섞지 않음)
+    lines = []
+    for c in data.get("segments") or []:
+        for ln in c.get("children") or []:
+            sp = ln["fields"].get("speaker") or {}
+            lines.append({"id": ln["id"], "a": ln["fields"]["from_sec"], "b": ln["fields"]["to_sec"],
+                          "human": sp.get("id") if sp.get("source") == "human" else None,
+                          "face": sp.get("id") if sp.get("source") == "face" else None})
     result = VoiceResult(model=MODEL, threshold=p["threshold"])
     if not lines:
         return save_stage(work_dir, "voice", result, _params(p))
@@ -72,40 +74,20 @@ def run(video: Path, work_dir: Path, params: dict | None = None, embedder=None) 
         result.error = f"목소리 지문을 못 뽑음: {e}"
         return save_stage(work_dir, "voice", result, _params(p))
     groups, sims = cluster(emb, [ln["b"] - ln["a"] for ln in lines], p)
-    names = name_groups(lines, groups, labels, p)
+    names = name_groups(lines, groups, p)
     result.groups = [VoiceGroup(id=g, size=sum(1 for x in groups if x == g), speaker=names[g][0], source=names[g][1],
                                 votes=names[g][2]) for g in sorted(set(x for x in groups if x is not None))]
     result.lines = [VoiceLine(line_id=ln["id"], start_sec=ln["a"], end_sec=ln["b"], group=g, speaker=names[g][0] if g is not None else None,
                               source=names[g][1] if g is not None else None, sim=round(s, 3) if s is not None else None)
                     for ln, g, s in zip(lines, groups, sims)]
     named = sum(1 for x in result.lines if x.speaker)
-    log.info("voice: 대사 %d줄, 묶음 %d개, 이름 붙은 대사 %d줄 (사람 이름표 %d개)", len(lines), len(result.groups), named, len(labels))
+    log.info("voice: 대사 %d줄, 묶음 %d개, 이름 붙은 대사 %d줄 (사람이 정한 대사 %d줄)", len(lines), len(result.groups), named,
+             sum(1 for ln in lines if ln["human"]))
     return save_stage(work_dir, "voice", result, _params(p))
 
 
 def _params(p: dict) -> dict:
-    return {k: v for k, v in p.items() if k != "labels"} | {"labels": len(p["labels"] or [])}
-
-
-# ---------------------------------------------------------------- 사람이 정한 이름 (work/voice_labels.json 한 곳)
-
-def save_labels(work: Path, labels: list[dict]) -> None:
-    (work / "voice_labels.json").write_text(json.dumps(labels, ensure_ascii=False), encoding="utf-8")
-
-
-def saved_labels(work: Path) -> list[dict]:
-    path = work / "voice_labels.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
-
-
-def label_of(line: dict, labels: list[dict]) -> str | None:
-    """시각이 가장 많이 겹치는 사람 이름표 (대사 길이의 절반 이상 겹칠 때만)."""
-    best, over = None, 0.0
-    for lb in labels:
-        o = min(line["b"], lb["end_sec"]) - max(line["a"], lb["start_sec"])
-        if o > over:
-            best, over = lb.get("speaker"), o
-    return best if best and over >= 0.5 * max(0.01, line["b"] - line["a"]) else None
+    return dict(p)
 
 
 # ---------------------------------------------------------------- 지문
@@ -198,15 +180,14 @@ def _centroids(X: np.ndarray, assign: dict[int, int]) -> dict[int, np.ndarray]:
     return out
 
 
-def name_groups(lines: list[dict], groups: list[int | None], labels: list[dict], p: dict) -> dict:
+def name_groups(lines: list[dict], groups: list[int | None], p: dict) -> dict:
     """묶음 → (이름, 근거 human·face·None, 표 {이름: 수}). 사람 표 > 얼굴 표(최소 표·비율) > 모름."""
     human, face = defaultdict(Counter), defaultdict(Counter)
     for ln, g in zip(lines, groups):
         if g is None:
             continue
-        h = label_of(ln, labels)
-        if h:
-            human[g][h] += 1
+        if ln.get("human"):
+            human[g][ln["human"]] += 1
         if ln.get("face"):
             face[g][ln["face"]] += 1
     out = {}

@@ -115,7 +115,8 @@ def run_pipeline(
             전체 결과를 덮지 않는다. 결과 시각은 원본 영상 기준 그대로다.
         genre: 장르 (pipeline/genres.py). 주면 context 와 함께 work/job.json 에 두고, 안 주면 저장해 둔 것을 쓴다
             (CLI 로 단계 하나만 다시 돌릴 때). 둘 다 없으면 lol.
-        context: 장르별 요청 정보 (lol: match·set·terms_extra·cut_fixes, drama: tmdb_query·episode·cut_fixes). 단계 설정으로 옮긴다.
+        context: 장르별 요청 정보 (lol: match·set·terms_extra, drama: tmdb_query·episode) + 두 장르 공통 review(사람 검수 전체).
+            review 는 단계 설정이 아니라 work/review.json 한 곳에 두고 analyzer.json 을 만들 때 적용한다 (pipeline/review.py).
 
     Returns:
         {단계 이름: 결과 파일 경로}. 건너뛴 단계는 None.
@@ -149,6 +150,7 @@ def run_pipeline(
     work_dir = Path(out_root) / (Path(video).stem + suffix)
     saved_genre = _job(work_dir, None, None)[0] if (work_dir / "work" / "job.json").exists() else None
     genre, context = _job(work_dir, genre, context)
+    review_in = context.pop("review", None) if context else None  # job.json 에는 안 둔다 (work/review.json 한 곳)
     if stages is None:  # 구간으로 고르면 그 장르 단계만
         selected = [s for s in selected if s in genres.GENRES[genre]["stages"]]
     genres.check(genre, selected)
@@ -157,6 +159,10 @@ def run_pipeline(
         (work_dir / "work" / "header.json").unlink(missing_ok=True)
         log.info("장르가 %s → %s 로 바뀌어 예전 header.json 을 지움", saved_genre, genre)
     _save_job(work_dir, genre, context)
+    if review_in is not None:
+        from pipeline import review
+
+        review.save(work_dir, review_in)
     params = genres.stage_params(genre, context, params)
     results: dict[str, Path | None] = {}
     failed, name = False, None
@@ -205,7 +211,7 @@ def _job(work_dir: Path, genre: str | None, context: dict | None) -> tuple[str, 
     genre = genre or saved.get("genre") or genres.DEFAULT_GENRE
     if context is None:
         context = saved.get("context") or {} if saved.get("genre") == genre else {}
-    return genre, context
+    return genre, dict(context)
 
 
 def _save_job(work_dir: Path, genre: str, context: dict) -> None:
