@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from api import views as common
+from api.bundles import views as bundles
 from api.jobs import views as jobs
 from api.shorts import views as shorts
 
@@ -36,3 +37,4 @@ app = FastAPI(title="video-analyzer", lifespan=lifespan)
 app.include_router(common.router, tags=["health"])
 app.include_router(jobs.router, tags=["jobs"])  # 분석 작업 시작·조회·취소 (결과는 MinIO)
 app.include_router(shorts.router, tags=["shorts"])  # 숏폼 렌더 접수·조회 (결과는 MinIO shorts/)
+app.include_router(bundles.router, tags=["bundles"])  # 검수만 다시 적용 (analyzer_fix.json, 단계 안 돌림)

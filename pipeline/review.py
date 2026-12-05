@@ -1,7 +1,9 @@
 """사람 검수를 한 곳에서 받아 적용한다 (12-06).
 
-analyzer.json 은 분석 원본 그대로 두고, 검수를 적용한 결과는 analyzer_fix.json 에 따로 쓴다 (검수가 없으면 안 만든다).
-읽는 쪽(api · scene_index · 뒤 단계)은 analyzer_fix.json 이 있으면 그것, 없으면 analyzer.json (bundle_file).
+analyzer.json 은 분석 원본 그대로 두고, 검수를 적용한 결과는 analyzer_fix.json 에 따로 쓴다. analyzer_fix.json 은 늘 만든다
+(12-06: 검수가 없으면 원본과 같은 내용). api 는 analyzer_fix.json 만 읽고 원본은 보존용이다.
+ui 에서 검수를 고칠 때마다 api 가 POST /bundles 로 지금 검수를 보내면 단계를 돌리지 않고 analyzer_fix.json 만 다시 만든다
+(pipeline/rebundle.py). 읽는 쪽(scene_index · 뒤 단계)은 analyzer_fix.json 이 있으면 그것, 없으면(예전 결과) analyzer.json (bundle_file).
 뒤 단계(vlm · voice · highlights · shorts)는 bundle.build(work_dir) 로 그때 만들어 읽는다 = analyzer_fix.json 과 같은 내용.
 
 api 는 분석을 돌릴 때마다(9번 · 8번 · 숏폼에 반영) 지금 검수 전체를 context.review 로 넘긴다. run_pipeline 이 단계를 돌리기 전에

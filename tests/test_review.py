@@ -111,7 +111,7 @@ class DramaTest(unittest.TestCase):
 
 
 class TwoFilesTest(unittest.TestCase):
-    """analyzer.json 은 분석 원본 그대로, 검수 적용본은 analyzer_fix.json (검수가 없으면 안 만들고 예전 것은 지움)."""
+    """analyzer.json 은 분석 원본 그대로, 검수 적용본은 analyzer_fix.json (검수가 없어도 늘 만든다, 12-06)."""
 
     def test_drama_write_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -124,15 +124,75 @@ class TwoFilesTest(unittest.TestCase):
             index_src = review.bundle_file(root).name
             review.save(root, {})  # 검수를 다 지움
             stages.write_bundle(root, "drama")
-            gone = not (root / "analyzer_fix.json").exists()
-            after = review.bundle_file(root).name
+            empty = json.loads((root / "analyzer_fix.json").read_text())
+            orig2 = json.loads((root / "analyzer.json").read_text())
         ids = lambda d: [ln["id"] for c in d["segments"] for ln in c["children"]]
         self.assertEqual(ids(orig), ["line-001", "line-002", "line-003", "line-004"])  # 원본: ASR 그대로
         self.assertEqual([ln["fields"]["text"] for c in orig["segments"] for ln in c["children"]][0], "안녕")
         self.assertNotIn("review", orig["header"])
         self.assertEqual(ids(fix), ["line-001", "added-003", "line-003", "line-004"])  # 적용본
         self.assertIn("review", fix["header"])
-        self.assertEqual((index_src, gone, after), ("analyzer_fix.json", True, "analyzer.json"))
+        self.assertEqual(index_src, "analyzer_fix.json")
+        drop = lambda d: {k: v for k, v in d.items() if k != "created_at"}
+        self.assertEqual(drop(empty), drop(orig2))  # 검수가 없으면 원본과 같은 내용
+
+
+class RebundleTest(unittest.TestCase):
+    """단계 없이 검수만 다시 적용 (pipeline/rebundle.py, POST /bundles)."""
+
+    def test_rebundle_only_fix(self):
+        from pipeline import rebundle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = DramaTest()._root(tmp)
+            stage(root / "work", "header", META)
+            stages._save_job(root, "drama", {})
+            review.save(root, {})
+            stages.write_bundle(root, "drama")
+            orig_before = (root / "analyzer.json").read_text()
+            rv = {"lines": [{"line_id": 1, "asr_text": "안녕", "text": "고친 인사"}]}
+            with mock.patch.object(stages, "run_stage") as run_stage:
+                out = rebundle.run(root, rv, publish=False)
+            fix = json.loads((root / "analyzer_fix.json").read_text())
+            saved = json.loads((root / "work" / "review.json").read_text())
+            orig_after = (root / "analyzer.json").read_text()
+            index = json.loads((root / "scene_index.json").read_text())
+        run_stage.assert_not_called()  # 단계는 안 돌린다
+        self.assertEqual(out, {"work_name": root.name, "genre": "drama", "fix_key": None, "scene_index": True})
+        self.assertEqual(orig_before, orig_after)  # 원본은 그대로
+        self.assertEqual([ln["fields"]["text"] for c in fix["segments"] for ln in c["children"]][0], "고친 인사")
+        self.assertEqual(saved["lines"][0]["text"], "고친 인사")
+        self.assertIn("scenes", index)
+
+    def test_lol_cut_fix_rebuilds_context_fix(self):
+        """LoL 고친 컷이 바뀌면 context_fix.json 을 다시 만든다 (영상 안 읽는 계산). 안 바뀌면 그대로."""
+        from pipeline import rebundle
+        from pipeline.game import context
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v"
+            work = root / "work"
+            work.mkdir(parents=True)
+            stage(work, "preprocess", {"duration_sec": 30, "range_start_sec": 0})
+            stage(work, "roi_ocr", {"runs": []})
+            stage(work, "segments", {"transitions": [{"id": 1, "kind": "cut", "start_sec": 10.0, "end_sec": 10.0}],
+                                     "segments": [{"id": 1, "start_sec": 0, "end_sec": 10, "transition_in": None},
+                                                  {"id": 2, "start_sec": 10, "end_sec": 30, "transition_in": 1}]})
+            stages._save_job(root, "lol", {})
+            context.run(Path("v.mp4"), root)
+            fix_rv = {"cut_fixes": [{"transition_id": None, "start_sec": 20.0, "end_sec": 20.0, "kind": "cut"}]}
+            rebundle.run(root, fix_rv, publish=False)
+            cuts = lambda: len([c for p in json.loads((root / "analyzer_fix.json").read_text())["segments"] for c in p["children"]])
+            after_fix = cuts()
+            has_ctx_fix = (work / "context_fix.json").exists()
+            with mock.patch.object(context, "run") as again:
+                rebundle.run(root, {**fix_rv, "lines": []}, publish=False)  # 컷은 그대로
+            rebundle.run(root, {}, publish=False)
+            after_clear = cuts()
+            gone = not (work / "context_fix.json").exists()
+        self.assertEqual((after_fix, has_ctx_fix), (3, True))
+        again.assert_not_called()
+        self.assertEqual((after_clear, gone), (2, True))
 
 
 class LolTest(unittest.TestCase):

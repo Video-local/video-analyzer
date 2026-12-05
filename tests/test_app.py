@@ -65,6 +65,29 @@ class AppTest(unittest.TestCase):
         self.assertEqual(len(ctx["review"]["lines"]), 1000)
         self.assertEqual(load_context('{"episode": 2}'), {"episode": 2})
 
+    def test_bundles(self):
+        """POST /bundles: 단계 없이 검수만 다시 적용 (pipeline/rebundle). 없는 폴더 404 · 그 영상 분석 중 409."""
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+        from api.bundles import views as bv
+        from api.jobs import views as jv
+        from pipeline import rebundle
+
+        rv = {"cut_fixes": [], "lines": [{"line_id": 1, "asr_text": "a", "text": "b"}], "added": []}
+        out = {"work_name": "ep1", "genre": "drama", "fix_key": "drama/x/ep1/ab12/analyzer_fix.json", "scene_index": True}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bv, "OUTPUTS", Path(tmp)), \
+             mock.patch.dict(jv.JOBS, clear=True), mock.patch.object(rebundle, "run", return_value=out) as run:
+            (Path(tmp) / "ep1").mkdir()
+            missing = self.client.post("/bundles", json={"work_name": "nope", "review": rv})
+            escape = self.client.post("/bundles", json={"work_name": "../ep1", "review": rv})
+            ok = self.client.post("/bundles", json={"work_name": "ep1", "review": rv})
+            jv.JOBS["j"] = SimpleNamespace(spec=SimpleNamespace(video="ep1.mp4"), proc=SimpleNamespace(poll=lambda: None))
+            busy = self.client.post("/bundles", json={"work_name": "ep1", "review": rv})
+        self.assertEqual((missing.status_code, escape.status_code, ok.status_code, busy.status_code), (404, 404, 200, 409))
+        self.assertEqual(ok.json(), out)
+        self.assertEqual(run.call_args.args[1]["lines"][0]["text"], "b")
+
     def test_health(self):
         res = self.client.get("/health")
         self.assertEqual(res.status_code, 200)

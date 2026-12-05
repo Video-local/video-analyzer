@@ -180,11 +180,10 @@ def build_original(work_dir: Path, meta: dict | None = None) -> dict:
 
 
 def files(work_dir: Path, meta: dict | None = None) -> dict[str, dict | None]:
-    """결과 폴더에 쓸 파일 전부 {"analyzer.json": 원본, "analyzer_fix.json": 검수 적용(검수가 없으면 None = 안 씀),
+    """결과 폴더에 쓸 파일 전부 {"analyzer.json": 원본, "analyzer_fix.json": 검수 적용(검수가 없어도 늘, 원본과 같은 내용),
     "show.json": …, "faces.json": …, "cuts.json": …, "highlights.json": …, "run.json": …}. 옆 파일은 원본 기준."""
     data, parts = _assemble(work_dir, meta, dict(review.EMPTY), True)
-    rv = review.load(work_dir / "work")
-    fix = _assemble(work_dir, meta, rv, True)[0] if review.has(rv) else None
+    fix = _assemble(work_dir, meta, review.load(work_dir / "work"), True)[0]  # 늘 만든다 (검수가 없으면 원본과 같은 내용, 12-06)
     return {"analyzer.json": data, review.FIX_BUNDLE: fix, **{f"{k}.json": parts[k] for k in PART_FILES}}
 
 

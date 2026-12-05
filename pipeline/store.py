@@ -9,7 +9,8 @@
         scene_index.json                 검색용 장면 목록 (있으면)
         faces/<F#>/<시각>.jpg            드라마 얼굴 썸네일
     lol/<리그>/<경기>/<세트>/<영상>/<실행>/analyzer.json · drama/<작품>/<회차>/<영상>/<실행>/analyzer.json   최종 analyzer.json (분석 원본)
-        같은 폴더 analyzer_fix.json    사람 검수를 적용한 것 (검수가 있을 때만, manifest fix_key)
+        같은 폴더 analyzer_fix.json    사람 검수를 적용한 것 (늘 만든다, manifest fix_key). 검수를 고치면 이 파일만
+                                     바꿔 올린다 (publish_fix, 새 실행 폴더 없이)
     shorts/<key>.mp4                숏폼 (api/shorts 워커가 올림)
     config/genres.json              장르 정의 (genres.export, 서버 시작할 때)
 
@@ -99,7 +100,7 @@ def publish(work_dir: Path, genre: str) -> dict:
     """work_dir(outputs/<영상>)의 결과를 이번 실행 폴더(4자리 해시)에 올린다. 아무것도 덮어쓰지 않는다 (12-04).
 
     중간 결과·옆 파일·얼굴 → raw/<영상>/<실행>/, analyzer.json → <장르별 위치>/<영상>/<실행>/analyzer.json,
-    사람 검수 적용본이 있으면 같은 폴더 analyzer_fix.json (manifest fix_key, 없으면 null. api 는 fix_key 가 있으면 그것을 읽는다).
+    사람 검수 적용본은 같은 폴더 analyzer_fix.json (manifest fix_key, api 는 이것만 읽는다. 예전 결과처럼 없으면 null).
     한 실행의 파일은 한 폴더에만 있어 서로 다른 분석의 파일이 섞이지 않는다. 실행 순서는 raw/<영상>/manifest.json 의
     runs (시간순)에 적고, api 는 manifest 의 맨 위 칸(가장 최근 실행)을 읽는다.
     돌려주는 값 = manifest {genre, work_name, run, bundle_key, fix_key, raw_prefix, files, uploaded_at, runs}.
@@ -135,6 +136,36 @@ def publish(work_dir: Path, genre: str) -> dict:
     put_json(manifest, manifest_key(work_name))
     (work_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     log.info("MinIO 에 올림: 실행 %s · %s (%d개) · %s · %s", run, prefix, len(uploaded), key or "-", fix_key or "검수 적용본 없음")
+    return manifest
+
+
+def publish_fix(work_dir: Path) -> dict:
+    """단계 없이 다시 만든 analyzer_fix.json(pipeline/rebundle)을 가장 최근 실행 폴더에 바꿔 올린다 (12-06).
+    새 실행 폴더를 만들지 않는다: 원본 analyzer.json · 단계 결과는 그 실행 그대로이고, 사람 검수 적용본만 지금 검수로 바뀐다.
+    scene_index.json · work/review.json · work/context_fix.json(LoL 고친 컷)도 그 실행 폴더에 다시 올린다.
+    manifest 의 fix_key · fixed_at(맨 위 칸과 runs 의 그 실행) 을 고친다. 돌려주는 값 = manifest.
+
+    Raises:
+        FileNotFoundError: 올린 분석 결과(manifest bundle_key)가 없거나 analyzer_fix.json 이 없음.
+    """
+    work_dir = Path(work_dir)
+    fix_path = work_dir / FIX_BUNDLE
+    manifest = get_json(manifest_key(work_dir.name)) or {}
+    if not manifest.get("bundle_key") or not fix_path.is_file():
+        raise FileNotFoundError(f"올린 분석 결과가 없습니다: {work_dir.name}")
+    fix_key = f"{manifest['bundle_key'].rsplit('/', 1)[0]}/{FIX_BUNDLE}"
+    put_file(fix_path, fix_key)
+    for rel in ("scene_index.json", "work/review.json", "work/context_fix.json"):
+        if (work_dir / rel).is_file():
+            put_file(work_dir / rel, (manifest.get("raw_prefix") or raw_prefix(work_dir.name)) + rel)
+    at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    manifest.update(fix_key=fix_key, fixed_at=at)
+    for r in manifest.get("runs") or []:
+        if r.get("run") == manifest.get("run"):
+            r.update(fix_key=fix_key, fixed_at=at)
+    put_json(manifest, manifest_key(work_dir.name))
+    (work_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+    log.info("MinIO 검수 적용본 바꿈: %s", fix_key)
     return manifest
 
 

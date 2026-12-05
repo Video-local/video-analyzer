@@ -63,7 +63,8 @@ class DramaBundleTest(unittest.TestCase):
                                         "subtitle": None, "speaker": None, "on_screen": [], "voice_group": None})
         # 옆 파일: 출연진 · 얼굴 · 원래 전환 · 추천 장면 · 단계 상태
         self.assertEqual(set(files), {"analyzer.json", "analyzer_fix.json", "show.json", "faces.json", "cuts.json", "highlights.json", "run.json"})
-        self.assertIsNone(files["analyzer_fix.json"])  # 검수가 없으면 적용본은 안 씀
+        fix = files["analyzer_fix.json"]  # 검수가 없어도 적용본은 늘 만든다 (원본과 같은 내용, 12-06)
+        self.assertEqual({k: v for k, v in fix.items() if k != "created_at"}, {k: v for k, v in files["analyzer.json"].items() if k != "created_at"})
         self.assertEqual(files["show.json"]["cast"], [{"tmdb_person_id": 10, "actor": "배우1", "role": "주인공", "order": 0, "photo_url": "x"}])
         self.assertEqual(files["faces.json"]["faces"], [{"id": "char-10", "tmdb_person_id": 10, "score": 0.6, "scene_count": 2,
                                                          "thumb_url": "data:x", "samples": []}])  # 못 맞춘 F1 은 빠짐

@@ -89,6 +89,28 @@ class StoreTest(unittest.TestCase):
         self.assertNotIn(f"raw/ep1/{run}/analyzer.json", keys)   # analyzer.json 은 장르별 위치에만
         self.assertEqual(json.loads(self.s3.objects["raw/ep1/manifest.json"])["bundle_key"], m["bundle_key"])
 
+    def test_publish_fix_same_run(self):
+        """검수만 다시 적용하면 가장 최근 실행 폴더의 analyzer_fix.json 만 바꾼다 (새 실행 폴더 없음, 원본 그대로)."""
+        d = write(Path(self.tmp.name), "ep3", {"analyzer.json": {"header": {"show": {"name": "작품", "episode": 3}}},
+                                               "analyzer_fix.json": {"v": 1}, "work/review.json": {"lines": []}})
+        first = store.publish(d, "drama")
+        n_keys = len(self.s3.objects)
+        (d / "analyzer_fix.json").write_text(json.dumps({"v": 2}))
+        (d / "scene_index.json").write_text(json.dumps({"scenes": []}))
+        m = store.publish_fix(d)
+        self.assertEqual((m["run"], m["bundle_key"], m["fix_key"]), (first["run"], first["bundle_key"], first["fix_key"]))
+        self.assertEqual(json.loads(self.s3.objects[m["fix_key"]]), {"v": 2})
+        self.assertIn(first["raw_prefix"] + "scene_index.json", self.s3.objects)
+        self.assertEqual(len(m["runs"]), 1)
+        self.assertTrue(m["runs"][0]["fixed_at"])
+        self.assertEqual(json.loads(self.s3.objects["raw/ep3/manifest.json"])["fixed_at"], m["fixed_at"])
+        self.assertEqual(len(self.s3.objects), n_keys + 1)  # scene_index 하나만 새로
+
+    def test_publish_fix_needs_run(self):
+        d = write(Path(self.tmp.name), "ep4", {"analyzer_fix.json": {}})
+        with self.assertRaises(FileNotFoundError):
+            store.publish_fix(d)
+
     def test_fix_bundle_next_to_original(self):
         """사람 검수 적용본 analyzer_fix.json 은 원본과 같은 실행 폴더에, manifest fix_key. 없으면 fix_key null."""
         d = write(Path(self.tmp.name), "ep2", {"analyzer.json": {"header": {"show": {"name": "작품", "episode": 2}}},

@@ -223,11 +223,10 @@ def _save_job(work_dir: Path, genre: str, context: dict) -> None:
 
 
 def write_bundle(work_dir: Path, genre: str | None = None) -> Path:
-    """analyzer.json(분석 원본)과, 사람 검수(work/review.json)가 있으면 그것을 적용한 analyzer_fix.json 을 다시 만든다
-    (검수가 없으면 analyzer_fix.json 을 지운다, 12-06). 장르에 따라 LoL(pipeline/game/bundle) · 드라마(pipeline/drama/bundle:
-    옆 파일도 같이, 작품은 work/header.json). genre 를 안 주면 work/job.json 의 장르, 없으면 lol."""
-    from pipeline import review
-
+    """analyzer.json(분석 원본)과 사람 검수(work/review.json)를 적용한 analyzer_fix.json 을 다시 만든다.
+    analyzer_fix.json 은 늘 만든다 (검수가 없으면 원본과 같은 내용, 12-06: api 는 analyzer_fix.json 만 읽는다).
+    장르에 따라 LoL(pipeline/game/bundle) · 드라마(pipeline/drama/bundle: 옆 파일도 같이, 작품은 work/header.json).
+    genre 를 안 주면 work/job.json 의 장르, 없으면 lol."""
     genre, _ = _job(work_dir, genre, None)
     out = work_dir / "analyzer.json"
     if genre == "drama":  # analyzer.json(본문) + analyzer_fix.json + 옆 파일 show · faces · cuts · highlights · run
@@ -235,21 +234,27 @@ def write_bundle(work_dir: Path, genre: str | None = None) -> Path:
 
         files = drama_bundle.files(work_dir)
     else:
+        from pipeline import review
         from pipeline.game import bundle
 
-        rv = review.load(work_dir / "work")
-        files = {"analyzer.json": bundle.build(work_dir, dict(review.EMPTY)),
-                 review.FIX_BUNDLE: bundle.build(work_dir, rv) if review.has(rv) else None}
+        files = {"analyzer.json": bundle.build(work_dir, dict(review.EMPTY)), review.FIX_BUNDLE: build_fix(work_dir, genre)}
     for name, data in files.items():
-        path = work_dir / name
-        if data is None:
-            path.unlink(missing_ok=True)  # 검수를 다 지웠으면 예전 analyzer_fix.json 이 남지 않게
-        else:
-            path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        (work_dir / name).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     from pipeline import scene_index
 
     scene_index.write(work_dir, genre)  # 검색용 장면 목록 (raw/<영상>/<실행>/scene_index.json 으로 같이 올라감)
     return out
+
+
+def build_fix(work_dir: Path, genre: str) -> dict:
+    """work/review.json 을 적용한 analyzer_fix.json 내용 (단계 결과 work/*.json 으로 조립, 단계는 돌리지 않는다)."""
+    if genre == "drama":
+        from pipeline.drama import bundle as drama_bundle
+
+        return drama_bundle.build(work_dir)
+    from pipeline.game import bundle
+
+    return bundle.build(work_dir)
 
 
 def _peak_rss_mb() -> float:
