@@ -77,8 +77,11 @@ def create_job(body: JobCreate):
 
         log_path = OUTPUTS / video.stem / "work" / "job.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        # context(사람 검수 전체 review 포함)는 파일로 넘긴다: 명령 인자 하나는 128KB 까지라 검수가 많은 회차는 시작을 못 함
+        ctx_path = log_path.parent / "job_context.json"
+        ctx_path.write_text(body.context.model_dump_json(), encoding="utf-8")
         cmd = [sys.executable, "-m", "pipeline", str(video), "--work-dir", str(OUTPUTS), "--only", ",".join(body.stages),
-               "--genre", body.genre, "--context", body.context.model_dump_json()]
+               "--genre", body.genre, "--context", f"@{ctx_path}"]
         for stage, values in body.params.items():
             for key, value in values.items():
                 cmd += ["--set", f"{stage}.{key}={json.dumps(value, ensure_ascii=False)}"]

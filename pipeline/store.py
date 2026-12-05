@@ -1,14 +1,15 @@
 """분석 결과를 MinIO(S3 호환)에 올린다. analyzer 의 일은 여기서 끝난다 (api 는 MinIO 에서 읽는다, 12-04).
 
 버킷 구조 (버킷 S3_BUCKET, 기본 vod):
-    raw/<영상 이름>/manifest.json        {genre, run, bundle_key, raw_prefix, files, uploaded_at, runs[시간순]} — api 는 이것으로
+    raw/<영상 이름>/manifest.json        {genre, run, bundle_key, fix_key, raw_prefix, files, uploaded_at, runs[시간순]} — api 는 이것으로
                                      가장 최근 실행의 위치를 안다
     raw/<영상 이름>/<실행>/            실행 하나(4자리 해시)의 중간 결과를 파일마다 따로. 다시 분석하면 새 실행 폴더 (덮어쓰지 않음)
         work/<단계>.json, work/job.log   단계 결과·실행 기록 (audio.wav 같은 큰 중간 파일은 안 올림)
         <옆 파일>.json                   드라마 show · faces · cuts · highlights · run (장르 정의 side_files)
         scene_index.json                 검색용 장면 목록 (있으면)
         faces/<F#>/<시각>.jpg            드라마 얼굴 썸네일
-    lol/<리그>/<경기>/<세트>/<영상>/<실행>/analyzer.json · drama/<작품>/<회차>/<영상>/<실행>/analyzer.json   최종 analyzer.json
+    lol/<리그>/<경기>/<세트>/<영상>/<실행>/analyzer.json · drama/<작품>/<회차>/<영상>/<실행>/analyzer.json   최종 analyzer.json (분석 원본)
+        같은 폴더 analyzer_fix.json    사람 검수를 적용한 것 (검수가 있을 때만, manifest fix_key)
     shorts/<key>.mp4                숏폼 (api/shorts 워커가 올림)
     config/genres.json              장르 정의 (genres.export, 서버 시작할 때)
 
@@ -30,6 +31,7 @@ from functools import cache
 from pathlib import Path
 
 from pipeline import genres
+from pipeline.review import FIX_BUNDLE
 
 log = logging.getLogger(__name__)
 
@@ -96,10 +98,11 @@ def raw_files(work_dir: Path, genre: str) -> list[Path]:
 def publish(work_dir: Path, genre: str) -> dict:
     """work_dir(outputs/<영상>)의 결과를 이번 실행 폴더(4자리 해시)에 올린다. 아무것도 덮어쓰지 않는다 (12-04).
 
-    중간 결과·옆 파일·얼굴 → raw/<영상>/<실행>/, analyzer.json → <장르별 위치>/<영상>/<실행>/analyzer.json.
+    중간 결과·옆 파일·얼굴 → raw/<영상>/<실행>/, analyzer.json → <장르별 위치>/<영상>/<실행>/analyzer.json,
+    사람 검수 적용본이 있으면 같은 폴더 analyzer_fix.json (manifest fix_key, 없으면 null. api 는 fix_key 가 있으면 그것을 읽는다).
     한 실행의 파일은 한 폴더에만 있어 서로 다른 분석의 파일이 섞이지 않는다. 실행 순서는 raw/<영상>/manifest.json 의
     runs (시간순)에 적고, api 는 manifest 의 맨 위 칸(가장 최근 실행)을 읽는다.
-    돌려주는 값 = manifest {genre, work_name, run, bundle_key, raw_prefix, files, uploaded_at, runs}.
+    돌려주는 값 = manifest {genre, work_name, run, bundle_key, fix_key, raw_prefix, files, uploaded_at, runs}.
     """
     work_dir = Path(work_dir)
     work_name = work_dir.name
@@ -116,18 +119,22 @@ def publish(work_dir: Path, genre: str) -> dict:
         rel = path.relative_to(work_dir).as_posix()
         put_file(path, prefix + rel)
         uploaded.append(rel)
-    key = None
+    key = fix_key = None
     if data:  # 이번 실행이 analyzer.json 을 못 만들었으면 예전 실행 것을 이번 결과처럼 알리지 않는다
         folder = genres.bundle_key(genre, data.get("header") or {}, work_name).rsplit("/", 1)[0]
         key = f"{folder}/{run}/analyzer.json"
         put_file(bundle_path, key)
+        fix_path = work_dir / FIX_BUNDLE
+        if fix_path.is_file():
+            fix_key = f"{folder}/{run}/{FIX_BUNDLE}"
+            put_file(fix_path, fix_key)
     at = now.isoformat(timespec="seconds")
-    runs = [*previous, {"run": run, "uploaded_at": at, "bundle_key": key, "raw_prefix": prefix}]
-    manifest = {"genre": genre, "work_name": work_name, "run": run, "bundle_key": key, "raw_prefix": prefix,
+    runs = [*previous, {"run": run, "uploaded_at": at, "bundle_key": key, "fix_key": fix_key, "raw_prefix": prefix}]
+    manifest = {"genre": genre, "work_name": work_name, "run": run, "bundle_key": key, "fix_key": fix_key, "raw_prefix": prefix,
                 "files": uploaded, "uploaded_at": at, "runs": runs}
     put_json(manifest, manifest_key(work_name))
     (work_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
-    log.info("MinIO 에 올림: 실행 %s · %s (%d개) · %s", run, prefix, len(uploaded), key or "-")
+    log.info("MinIO 에 올림: 실행 %s · %s (%d개) · %s · %s", run, prefix, len(uploaded), key or "-", fix_key or "검수 적용본 없음")
     return manifest
 
 

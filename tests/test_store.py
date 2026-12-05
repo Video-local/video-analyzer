@@ -89,6 +89,17 @@ class StoreTest(unittest.TestCase):
         self.assertNotIn(f"raw/ep1/{run}/analyzer.json", keys)   # analyzer.json 은 장르별 위치에만
         self.assertEqual(json.loads(self.s3.objects["raw/ep1/manifest.json"])["bundle_key"], m["bundle_key"])
 
+    def test_fix_bundle_next_to_original(self):
+        """사람 검수 적용본 analyzer_fix.json 은 원본과 같은 실행 폴더에, manifest fix_key. 없으면 fix_key null."""
+        d = write(Path(self.tmp.name), "ep2", {"analyzer.json": {"header": {"show": {"name": "작품", "episode": 2}}},
+                                               "analyzer_fix.json": {"fixed": True}})
+        m = store.publish(d, "drama")
+        self.assertEqual(m["fix_key"], m["bundle_key"].replace("analyzer.json", "analyzer_fix.json"))
+        self.assertEqual(json.loads(self.s3.objects[m["fix_key"]]), {"fixed": True})
+        self.assertEqual(m["runs"][-1]["fix_key"], m["fix_key"])
+        (d / "analyzer_fix.json").unlink()
+        self.assertIsNone(store.publish(d, "drama")["fix_key"])
+
     def test_rerun_makes_new_run_folder(self):
         """같은 영상을 다시 분석하면 새 실행 폴더에 쓰고 예전 실행은 그대로, manifest runs 는 시간순 (12-04)."""
         d = write(Path(self.tmp.name), "ep2", {"analyzer.json": {"header": {"show": {"name": "작품", "episode": 2}}, "v": 1},

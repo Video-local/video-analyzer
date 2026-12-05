@@ -1,9 +1,11 @@
 """analyzer.json: 단계 결과를 시간순 트리 하나로 묶는다 (sevenmin_master 의 mastering_data.json 방식).
 
 run_pipeline 이 끝날 때마다 <outputs>/<영상>/analyzer.json 을 다시 만든다. 단계 파일(work/*.json)은 그대로 둔다.
-사람 검수(pipeline/review.py, work/review.json)를 적용한 결과다 (12-06, 2.3.0): 컷은 고친 컷으로 나눈 context 구간,
-대사는 고친 문장 · 시간, 지운(합친) 대사는 빼고 사람이 추가한 대사(id = -added_id, source human)는 넣는다. shorts · scene_index 가 이것을 읽는다.
-header.review: {lines: {fixed, removed, added, stale}, removed_lines: [지운 대사 ASR 그대로 {id, from_sec, to_sec, language, text, merged_into}]}
+analyzer.json 은 분석 원본 그대로다 (context.json 컷 구간, ASR 대사). 사람 검수(pipeline/review.py, work/review.json)가 있으면
+그것을 적용한 같은 모양을 analyzer_fix.json 에 따로 쓴다 (12-06, 2.3.0): 컷은 고친 컷으로 나눈 context_fix.json 구간,
+대사는 고친 문장 · 시간, 지운(합친) 대사는 빼고 사람이 추가한 대사(id = -added_id, source human)는 넣는다.
+shorts 는 build() 로 고친 것을 그때 만들어 읽고, scene_index · api 는 analyzer_fix.json(없으면 analyzer.json)을 읽는다.
+header.review (analyzer_fix.json 에만): {lines: {fixed, removed, added, stale}, removed_lines: [지운 대사 ASR 그대로 {id, from_sec, to_sec, language, text, merged_into}]}
 
     {schema_version: "2.3.0",
      header:   {video_id, genre, range, context(header 단계 결과), game, players, clock, segment_types},
@@ -34,7 +36,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from pipeline import review
+from pipeline import review as review_mod
 from pipeline.bundle_parts import load as _load, stages_done, stages_failed, transitions
 from pipeline.game.context import video_to_game
 from pipeline.genres import GENRES
@@ -67,20 +69,24 @@ SEGMENT_TYPES = {
 }
 
 
-def build(work_dir: Path) -> dict:
+def build(work_dir: Path, review: dict | None = None) -> dict:
+    """LoL 단계 결과 → 검수를 적용한 analyzer.json (= analyzer_fix.json, 검수가 없으면 원본과 같음).
+    review 를 안 주면 work/review.json. 원본은 build(work_dir, review=EMPTY)."""
     work = work_dir / "work"
-    header, pre, ctx = _load(work, "header"), _load(work, "preprocess") or {}, _load(work, "context") or {}
+    rv = review if review is not None else review_mod.load(work)
+    fix = review_mod.has(rv)
+    ctx = (_load(work, "context_fix") if fix and rv.get("cut_fixes") else None) or _load(work, "context") or {}
+    header, pre = _load(work, "header"), _load(work, "preprocess") or {}
     asr, ref, tl = _load(work, "asr") or {}, _load(work, "opgg_timeline"), _load(work, "timeline") or {}
     start = pre.get("range_start_sec") or 0.0
     end = pre.get("duration_sec") or max((s["end_sec"] for s in ctx.get("segments", [])), default=start)
     players, clock, signals = ctx.get("players", {}), ctx.get("clock", []), ctx.get("signals", {})
 
     seg, roi, shorts = _load(work, "segments") or {}, _load(work, "roi_ocr"), _load(work, "shorts")
-    rv = review.load(work)
-    cuts = [dict(s) for s in ctx.get("segments", [])] or _seg_cuts(review.segments(seg, rv)[0] or seg) or [
+    cuts = [dict(s) for s in ctx.get("segments", [])] or _seg_cuts(review_mod.segments(seg, rv)[0] or seg) or [
         {"id": 1, "start_sec": start, "end_sec": end, "kind": None, "transition_in": None, "game_time": None}]
     nodes = [_cut(c) for c in cuts]
-    fixed_lines, removed, line_info = review.lines(sorted(asr.get("lines", []), key=lambda x: x["start_sec"]), rv,
+    fixed_lines, removed, line_info = review_mod.lines(sorted(asr.get("lines", []), key=lambda x: x["start_sec"]), rv,
                                                    added_id=lambda n: -n)  # LLM 이 대사 번호를 정수로 답한다
     lines = {ln["id"]: _line(ln) for ln in fixed_lines}
     events = [_event(e, players, lines) for e in ctx.get("events", [])]
@@ -101,20 +107,14 @@ def build(work_dir: Path) -> dict:
                    "screen": {k: roi.get(k) for k in ("layout", "sample_fps", "runs")} if roi else {},
                    "shorts": {k: shorts.get(k) or [] for k in ("clips", "candidates")} if shorts else {},
                    "timeline_events": tl.get("events") or [],
-                   "review": {"lines": line_info,
-                              "removed_lines": [{"id": x["id"], "from_sec": x["start_sec"], "to_sec": x["end_sec"],
-                                                 "language": x.get("language"), "text": x["text"], "merged_into": x.get("merged_into")}
-                                                for x in removed]},
+                   **({"review": {"lines": line_info,
+                                  "removed_lines": [{"id": x["id"], "from_sec": x["start_sec"], "to_sec": x["end_sec"],
+                                                     "language": x.get("language"), "text": x["text"], "merged_into": x.get("merged_into")}
+                                                    for x in removed]}} if fix else {}),
                    "segment_types": SEGMENT_TYPES},
         "segments": _phases(nodes, ctx.get("game") or {}),
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
-
-
-def write(work_dir: Path) -> Path:
-    out = work_dir / "analyzer.json"
-    out.write_text(json.dumps(build(work_dir), ensure_ascii=False, indent=1), encoding="utf-8")
-    return out
 
 
 def _cut(c: dict) -> dict:

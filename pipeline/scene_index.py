@@ -146,8 +146,10 @@ def build(data: dict, genre: str, cast: list[dict] | None = None) -> dict:
 
 
 def write(work_dir: Path, genre: str) -> Path | None:
-    """outputs/<영상>/analyzer.json → scene_index.json. analyzer.json 이 없으면 만들지 않는다."""
-    src = Path(work_dir) / "analyzer.json"
+    """outputs/<영상>/analyzer_fix.json(사람 검수 적용, 없으면 analyzer.json) → scene_index.json. 둘 다 없으면 만들지 않는다."""
+    from pipeline import review
+
+    src = review.bundle_file(work_dir)
     if not src.exists() or genre not in BUILDERS:
         return None
     show = Path(work_dir) / "show.json"

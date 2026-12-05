@@ -80,7 +80,7 @@ def run(video: Path, work_dir: Path, params: dict | None = None) -> Path:
         raise FileNotFoundError("highlights 는 work/asr.json 이 필요합니다 (asr 단계 먼저)")
     data = bundle.build(work_dir)  # 사람 검수(고친 컷 · 대사)를 적용한 analyzer.json
     p["review"] = {k: v for k, v in ((data.get("header") or {}).get("review") or {}).items() if k != "removed_lines"}
-    if any(p["review"].values()):
+    if p["review"].get("cut_fixes") or any((p["review"].get("lines") or {}).values()):
         log.info("highlights: 사람 검수 적용 %s", p["review"])
     people = bundle.characters(work_dir)
     inp = build_input(data, people)

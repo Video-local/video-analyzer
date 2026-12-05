@@ -33,6 +33,34 @@ class LinesTest(unittest.TestCase):
         self.assertNotIn("asr", out[2])
         self.assertEqual((removed[0]["id"], removed[0]["merged_into"]), (2, 1))
 
+    def test_merged_into_stale_front_is_kept(self):
+        """앞 대사 검수가 낡으면(asr 다시 실행) 합쳐서 지운 대사도 살려 둔다: 안 그러면 그 말이 어디에도 없다."""
+        rv = {"lines": [{"line_id": 1, "asr_text": "예전 원문", "text": "안녕 반가워"},
+                        {"line_id": 2, "asr_text": "반가워", "removed": True, "merged_into": 1}]}
+        out, removed, info = review.lines(ASR, rv)
+        self.assertEqual([x["text"] for x in out], ["안녕", "반가워", "잘가"])
+        self.assertEqual((removed, info["stale"]), ([], 2))
+
+    def test_legacy_labels_and_cut_fixes(self):
+        """review.json 이 없는 예전 결과: voice_labels.json · context.json params.cut_fixes 를 읽고 run_pipeline 이 옮긴다."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v"
+            work = root / "work"
+            work.mkdir(parents=True)
+            (work / "voice_labels.json").write_text(json.dumps([{"start_sec": 4.9, "end_sec": 6.0, "speaker": "char-7"}]))
+            fixes = [{"transition_id": None, "start_sec": 3.0, "end_sec": 3.0, "kind": "cut"}]
+            stage(work, "context", {})
+            ctx = json.loads((work / "context.json").read_text())
+            (work / "context.json").write_text(json.dumps({**ctx, "params": {"cut_fixes": fixes}}))
+            rv = review.load(work)
+            out, _, _ = review.lines(ASR, rv)
+            moved = review.migrate(root)
+            again = review.load(work)
+        self.assertEqual(rv["cut_fixes"], fixes)
+        self.assertEqual([x.get("human_speaker") for x in out], [None, "char-7", None])
+        self.assertTrue(moved)
+        self.assertEqual((again["cut_fixes"], again["labels"][0]["speaker"]), (fixes, "char-7"))
+
     def test_speaker_only_is_not_a_text_fix(self):
         out, _, info = review.lines(ASR[:1], {"lines": [{"line_id": 1, "asr_text": "안녕", "speaker": "char-10"}]})
         self.assertEqual(info["fixed"], 0)
@@ -82,7 +110,58 @@ class DramaTest(unittest.TestCase):
         self.assertEqual(out[0]["line_ids"], ["line-001", "added-003"])
 
 
+class TwoFilesTest(unittest.TestCase):
+    """analyzer.json 은 분석 원본 그대로, 검수 적용본은 analyzer_fix.json (검수가 없으면 안 만들고 예전 것은 지움)."""
+
+    def test_drama_write_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = DramaTest()._root(tmp)
+            stage(root / "work", "header", META)
+            stages._save_job(root, "drama", {})
+            stages.write_bundle(root, "drama")
+            orig = json.loads((root / "analyzer.json").read_text())
+            fix = json.loads((root / "analyzer_fix.json").read_text())
+            index_src = review.bundle_file(root).name
+            review.save(root, {})  # 검수를 다 지움
+            stages.write_bundle(root, "drama")
+            gone = not (root / "analyzer_fix.json").exists()
+            after = review.bundle_file(root).name
+        ids = lambda d: [ln["id"] for c in d["segments"] for ln in c["children"]]
+        self.assertEqual(ids(orig), ["line-001", "line-002", "line-003", "line-004"])  # 원본: ASR 그대로
+        self.assertEqual([ln["fields"]["text"] for c in orig["segments"] for ln in c["children"]][0], "안녕")
+        self.assertNotIn("review", orig["header"])
+        self.assertEqual(ids(fix), ["line-001", "added-003", "line-003", "line-004"])  # 적용본
+        self.assertIn("review", fix["header"])
+        self.assertEqual((index_src, gone, after), ("analyzer_fix.json", True, "analyzer.json"))
+
+
 class LolTest(unittest.TestCase):
+    def test_context_fix_kept_apart(self):
+        """LoL context: context.json 은 원본 컷, 고친 컷은 context_fix.json (analyzer_fix.json 이 씀). 고친 컷이 없으면 지움."""
+        from pipeline.game import context
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v"
+            work = root / "work"
+            work.mkdir(parents=True)
+            stage(work, "preprocess", {"duration_sec": 30, "range_start_sec": 0})
+            stage(work, "roi_ocr", {"runs": []})
+            stage(work, "segments", {"transitions": [{"id": 1, "kind": "cut", "start_sec": 10.0, "end_sec": 10.0}],
+                                     "segments": [{"id": 1, "start_sec": 0, "end_sec": 10, "transition_in": None},
+                                                  {"id": 2, "start_sec": 10, "end_sec": 30, "transition_in": 1}]})
+            review.save(root, {"cut_fixes": [{"transition_id": None, "start_sec": 20.0, "end_sec": 20.0, "kind": "cut"}]})
+            context.run(Path("v.mp4"), root)
+            seg = lambda name: len(json.loads((work / f"{name}.json").read_text())["result"]["segments"])
+            counts = (seg("context"), seg("context_fix"))
+            fix_cuts = len([c for p in game_bundle.build(root)["segments"] for c in p["children"]])
+            orig_cuts = len([c for p in game_bundle.build(root, dict(review.EMPTY))["segments"] for c in p["children"]])
+            review.save(root, {})
+            context.run(Path("v.mp4"), root)
+            gone = not (work / "context_fix.json").exists()
+        self.assertEqual(counts, (2, 3))
+        self.assertEqual((orig_cuts, fix_cuts), (2, 3))
+        self.assertTrue(gone)
+
     def test_lines_reviewed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "v"
@@ -94,6 +173,10 @@ class LolTest(unittest.TestCase):
                                          {"line_id": 3, "asr_text": "잘가", "removed": True}],
                                "added": [{"added_id": 2, "start_sec": 9.0, "end_sec": 10.0, "text": "추가"}]})
             d = game_bundle.build(root)
+            orig = game_bundle.build(root, dict(review.EMPTY))
+        self.assertEqual([ln["text"] for p in orig["segments"] for c in p["children"] for ln in c["fields"]["lines"]],
+                         ["안녕", "반가워", "잘가"])  # 원본은 ASR 그대로
+        self.assertNotIn("review", orig["header"])
         lines = [ln for p in d["segments"] for c in p["children"] for ln in c["fields"]["lines"]]
         self.assertEqual([(x["id"], x["text"]) for x in lines], [(1, "럼블"), (2, "반가워"), (-2, "추가")])  # 추가한 대사 id 는 음수
         self.assertEqual(lines[0]["asr"]["text"], "안녕")

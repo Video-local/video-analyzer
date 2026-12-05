@@ -260,7 +260,9 @@ def _ev_label(e: dict) -> str:
 
 def main(argv: list[str]) -> None:
     out_dir = Path(argv[0])
-    data = json.loads((out_dir / "analyzer.json").read_text(encoding="utf-8"))
+    from pipeline import review
+
+    data = json.loads(review.bundle_file(out_dir).read_text(encoding="utf-8"))  # 검수 적용본이 있으면 그것
     scenes = group(cuts_of(data))
     cands = {tuple(c["cuts"]) for c in candidates(data)}
     print(f"컷 {len(cuts_of(data))}개 → 장면 {len(scenes)}개 → 후보 {len(cands)}개\n")

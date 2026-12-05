@@ -40,6 +40,31 @@ class AppTest(unittest.TestCase):
         self.assertIn("SIGSEGV", jv._exit_reason(job, -signal.SIGSEGV))
         self.assertEqual(jv._exit_reason(job, 1), "종료 코드 1 (voice 단계)")
 
+    def test_job_context_goes_by_file(self):
+        """검수가 큰 회차도 시작한다: context 는 명령 인자가 아니라 work/job_context.json 으로 넘기고 CLI 가 @경로 로 읽는다."""
+        import json
+        import tempfile
+        from unittest import mock
+        from api.jobs import views as jv
+        from pipeline.__main__ import load_context
+
+        lines = [{"line_id": i, "asr_text": "가" * 100, "text": "나" * 100, "speaker": "char-1"} for i in range(1000)]
+        body = {"job_id": "big", "video": "ep.mp4", "stages": ["highlights"], "genre": "drama",
+                "context": {"tmdb_query": None, "episode": 1, "review": {"lines": lines}}}
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(jv, "OUTPUTS", Path(tmp)), \
+             mock.patch.object(jv, "video_path", return_value=Path(tmp) / "ep.mp4"), \
+             mock.patch.object(jv.subprocess, "Popen") as popen, mock.patch.dict(jv.JOBS, clear=True):
+            popen.return_value.poll.return_value = None
+            r = self.client.post("/jobs", json=body)
+            cmd = popen.call_args.args[0]
+            arg = cmd[cmd.index("--context") + 1]
+            ctx = load_context(arg)
+        self.assertLess(r.status_code, 300)
+        self.assertTrue(arg.startswith("@") and len(arg) < 300)
+        self.assertEqual(len(ctx["review"]["lines"]), 1000)
+        self.assertEqual(load_context('{"episode": 2}'), {"episode": 2})
+
     def test_health(self):
         res = self.client.get("/health")
         self.assertEqual(res.status_code, 200)

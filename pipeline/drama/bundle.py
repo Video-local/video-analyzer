@@ -1,12 +1,13 @@
 """analyzer.json (드라마, schema_version "3.6.0"): 영상·작품 기본 정보(header)와 본문(장면 → 대사)만 둔다.
-사람 검수(pipeline/review.py, work/review.json)를 적용한 결과다 (12-06, 3.6.0): 장면은 고친 컷, 대사는 고친 문장 · 시간,
-지운(합친) 대사는 빼고 사람이 추가한 대사는 넣는다. vlm · voice · highlights · scene_index 는 모두 이것을 읽는다.
+analyzer.json 은 분석 원본 그대로다. 사람 검수(pipeline/review.py, work/review.json)가 있으면 그것을 적용한 같은 모양을
+analyzer_fix.json 에 따로 쓴다 (12-06, 3.6.0): 장면은 고친 컷, 대사는 고친 문장 · 시간, 지운(합친) 대사는 빼고 사람이 추가한 대사는 넣는다.
+vlm · voice · highlights 는 build() 로 고친 것을 그때 만들어 읽고, scene_index · api 는 analyzer_fix.json(없으면 analyzer.json)을 읽는다.
 
     {schema_version: "3.6.0", created_at,
      header:   {video: {id, genre: "drama", range: {from_sec, to_sec}},
                 show:  {tmdb_id, name, episode, episode_title},
-                review: {cut_fixes, lines: {fixed, removed, added, stale}, removed_lines: [지운 대사 ASR 그대로 {id, from_sec,
-                         to_sec, language, text, merged_into}]}  (검수를 적용한 집계. api 대사 검수 화면이 지운 대사를 보여 줄 때),
+                review: (analyzer_fix.json 에만) {cut_fixes, lines: {fixed, removed, added, stale}, removed_lines: [지운 대사
+                         ASR 그대로 {id, from_sec, to_sec, language, text, merged_into}]}  (적용 집계. api 검수 화면이 지운 대사를 보여 줄 때),
                 segment_types: 필드 설명서},
      segments: [cut{id, type, fields, children: [line{id, type, fields}]}]  시간순}
 
@@ -162,7 +163,7 @@ def _meta(work_dir: Path, meta: dict | None) -> dict:
 
 
 def build(work_dir: Path, meta: dict | None = None, review: dict | None = None, voice: bool = True) -> dict:
-    """드라마 단계 결과 → analyzer.json (본문만).
+    """드라마 단계 결과 → 검수를 적용한 analyzer.json (= analyzer_fix.json, 검수가 없으면 원본과 같음). 원본은 build_original.
 
     Args:
         work_dir: 회차 작업 디렉터리 (work/ 아래 단계 결과).
@@ -173,11 +174,18 @@ def build(work_dir: Path, meta: dict | None = None, review: dict | None = None, 
     return _assemble(work_dir, meta, review, voice)[0]
 
 
-def files(work_dir: Path, meta: dict | None = None) -> dict[str, dict]:
-    """결과 폴더에 쓸 파일 전부 {"analyzer.json": …, "show.json": …, "faces.json": …, "cuts.json": …,
-    "highlights.json": …, "run.json": …}."""
-    data, parts = _assemble(work_dir, meta, None, True)
-    return {"analyzer.json": data, **{f"{k}.json": parts[k] for k in PART_FILES}}
+def build_original(work_dir: Path, meta: dict | None = None) -> dict:
+    """분석 원본 analyzer.json (사람 검수를 안 섞음)."""
+    return _assemble(work_dir, meta, dict(review.EMPTY), True)[0]
+
+
+def files(work_dir: Path, meta: dict | None = None) -> dict[str, dict | None]:
+    """결과 폴더에 쓸 파일 전부 {"analyzer.json": 원본, "analyzer_fix.json": 검수 적용(검수가 없으면 None = 안 씀),
+    "show.json": …, "faces.json": …, "cuts.json": …, "highlights.json": …, "run.json": …}. 옆 파일은 원본 기준."""
+    data, parts = _assemble(work_dir, meta, dict(review.EMPTY), True)
+    rv = review.load(work_dir / "work")
+    fix = _assemble(work_dir, meta, rv, True)[0] if review.has(rv) else None
+    return {"analyzer.json": data, review.FIX_BUNDLE: fix, **{f"{k}.json": parts[k] for k in PART_FILES}}
 
 
 def _assemble(work_dir: Path, meta: dict | None, rv: dict | None, voice: bool) -> tuple[dict, dict]:
@@ -250,11 +258,11 @@ def _assemble(work_dir: Path, meta: dict | None, rv: dict | None, voice: bool) -
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "header": {"video": {"id": work_dir.name, "genre": "drama", "range": rng},
                    "show": {k: s.get(k) for k in SHOW_KEYS},
-                   "review": {"cut_fixes": cut_info, "lines": line_info,
-                              "removed_lines": [{"id": line_id(x["id"]), "from_sec": x["start_sec"], "to_sec": x["end_sec"],
-                                                 "language": x.get("language"), "text": x["text"],
-                                                 "merged_into": line_id(x["merged_into"]) if x.get("merged_into") else None}
-                                                for x in removed]},
+                   **({"review": {"cut_fixes": cut_info, "lines": line_info,
+                                  "removed_lines": [{"id": line_id(x["id"]), "from_sec": x["start_sec"], "to_sec": x["end_sec"],
+                                                     "language": x.get("language"), "text": x["text"],
+                                                     "merged_into": line_id(x["merged_into"]) if x.get("merged_into") else None}
+                                                    for x in removed]}} if review.has(rv) else {}),
                    "segment_types": SEGMENT_TYPES},
         "segments": cuts,
     }

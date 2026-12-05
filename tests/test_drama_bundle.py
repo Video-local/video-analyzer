@@ -44,7 +44,7 @@ class DramaBundleTest(unittest.TestCase):
             files = bundle.files(root, META)
         self.assertEqual(d["schema_version"], "3.6.0")
         h = d["header"]
-        self.assertEqual(list(h), ["video", "show", "review", "segment_types"])  # 영상 · 작품 기본 정보 · 검수 적용 집계 · 필드 설명서만
+        self.assertEqual(list(h), ["video", "show", "segment_types"])  # 영상 · 작품 기본 정보 · 필드 설명서만 (검수 집계는 analyzer_fix.json 에만)
         self.assertEqual(h["video"], {"id": "ep1", "genre": "drama", "range": {"from_sec": 0, "to_sec": 30}})
         self.assertEqual(h["show"], {"tmdb_id": 9, "name": "작품", "episode": 1, "episode_title": None})
         self.assertEqual(set(h["segment_types"]), {"cut", "line"})
@@ -62,7 +62,8 @@ class DramaBundleTest(unittest.TestCase):
         self.assertEqual(ln["fields"], {"from_sec": 19.7, "to_sec": 21, "language": "ja", "text": "こんにちは",
                                         "subtitle": None, "speaker": None, "on_screen": [], "voice_group": None})
         # 옆 파일: 출연진 · 얼굴 · 원래 전환 · 추천 장면 · 단계 상태
-        self.assertEqual(set(files), {"analyzer.json", "show.json", "faces.json", "cuts.json", "highlights.json", "run.json"})
+        self.assertEqual(set(files), {"analyzer.json", "analyzer_fix.json", "show.json", "faces.json", "cuts.json", "highlights.json", "run.json"})
+        self.assertIsNone(files["analyzer_fix.json"])  # 검수가 없으면 적용본은 안 씀
         self.assertEqual(files["show.json"]["cast"], [{"tmdb_person_id": 10, "actor": "배우1", "role": "주인공", "order": 0, "photo_url": "x"}])
         self.assertEqual(files["faces.json"]["faces"], [{"id": "char-10", "tmdb_person_id": 10, "score": 0.6, "scene_count": 2,
                                                          "thumb_url": "data:x", "samples": []}])  # 못 맞춘 F1 은 빠짐

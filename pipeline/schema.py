@@ -330,7 +330,7 @@ class VoiceLine(BaseModel):
 
 
 class VoiceResult(BaseModel):
-    """드라마 voice 단계: 대사마다 목소리 묶음과 말한 사람. 지문은 work/voice_emb.json, 사람이 정한 이름은 work/voice_labels.json."""
+    """드라마 voice 단계: 대사마다 목소리 묶음과 말한 사람. 지문은 work/voice_emb.json, 사람이 정한 이름은 analyzer.json 대사 speaker human (사람 검수 work/review.json)."""
 
     model: str | None = None
     threshold: float | None = None
