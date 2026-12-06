@@ -1,83 +1,90 @@
 # video-analyzer
 
-LoL 중계와 드라마에서 볼 장면을 골라 숏폼을 만드는 프로젝트의 **분석 파이프라인**. 장르에 맞게 영상을 읽어 추천 장면을 고르고, 고른 장면을 세로 숏폼으로 렌더한다. video-api 가 HTTP(:8001)로 부른다.
+긴 영상(LoL 중계, 드라마)을 읽어 **볼 만한 장면을 고르고**, 고른 장면을 **세로 숏폼으로 렌더**하는 분석 서버입니다.
 
-**하는 일은 분석하고 결과를 MinIO 에 저장하는 것까지** (12-04). video-api 가 분석을 시키고, 결과는 MinIO 에서 읽는다.
-**하지 않는 일**: 결과를 내주기 · 검수 · 검색 · 화면 (video-api / video-ui). `outputs/<영상>/` 는 작업 공간(다시 돌릴 때 읽음).
+![Python](https://img.shields.io/badge/Python-3776AB?style=flat&logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat&logo=fastapi&logoColor=white)
+![FFmpeg](https://img.shields.io/badge/FFmpeg-007808?style=flat&logo=ffmpeg&logoColor=white)
+![faster-whisper](https://img.shields.io/badge/ASR-faster--whisper-555555?style=flat)
+![TransNetV2](https://img.shields.io/badge/장면%20전환-TransNetV2-555555?style=flat)
+![InsightFace](https://img.shields.io/badge/얼굴-InsightFace-555555?style=flat)
+![Gemini](https://img.shields.io/badge/Gemini-8E75B2?style=flat&logo=googlegemini&logoColor=white)
+![MinIO](https://img.shields.io/badge/MinIO-C72E49?style=flat&logo=minio&logoColor=white)
 
-### MinIO 버킷 (`vod`, `pipeline/store.py`)
-```
-raw/<영상>/manifest.json         가장 최근 실행 · 실행 목록(runs, 시간순). api 는 이것으로 위치를 찾는다
-raw/<영상>/<실행>/                실행 하나(4자리 해시)의 중간 결과 (work/*.json, job.log, show·faces·cuts·highlights·run.json, scene_index.json, faces/F1/12.3.jpg)
-lol/<리그>/<경기>/<세트>/<영상>/<실행>/analyzer.json  예) lol/lck/2026-grand-final-gen-vs-hle/set1/lck_final_1080/665f/analyzer.json
-drama/<작품>/<회차>/<영상>/<실행>/analyzer.json      예) drama/100일의-거짓말/ep01/100days_lie_ep1_1080/4f9b/analyzer.json
-  다시 분석하면 새 실행 폴더에 쓴다 (아무것도 덮어쓰지 않음, 한 실행의 파일은 한 폴더에만). api 는 가장 최근 실행을 읽는다
-shorts/<key>.mp4       숏폼
-config/genres.json     장르 정의 (pipeline/genres.py export)
-```
-원본 mp4 는 호스트 영상 폴더에 그대로 둔다.
+- **기간**: 2026.11 ~ 진행 중 · 개인 프로젝트
+- **테스트**: 152개
 
-## 세 레포
-| 레포 | 역할 | 포트 |
-|---|---|---|
-| **video-analyzer** (여기) | 분석 파이프라인 (영상 → 경기 데이터 → 숏폼 렌더), FastAPI | :8001 |
-| [video-api](https://github.com/Video-local/video-api) | 저장 · 검수 · 숏폼 요청, ui 에 데이터 제공 | :8002 |
-| [video-ui](https://github.com/Video-local/video-ui) | 화면 (Django 템플릿, DB 없음) | :8000 |
+## 하이라이트 스튜디오
 
-ui → api → analyzer 순서로만 부른다. 같이 띄우는 compose 는 video-api 에 있다.
+영상을 올리면 장면을 읽어 추천하고, 사람이 검수한 뒤 숏폼으로 만드는 서비스입니다. 세 레포로 나뉘어 있고, ui → api → analyzer 순서로만 호출합니다.
 
-## 기준 문서
-- api ↔ analyzer 요청·응답 모양: `api/<엔드포인트>/schemas.py`
-- 단계별 상세 동작·파라미터·작업 규칙: [`CLAUDE.md`](CLAUDE.md)
+| 레포 | 역할 |
+| --- | --- |
+| **video-analyzer** (여기) | 영상 분석, 장면 추천, 숏폼 렌더 (FastAPI) |
+| [video-api](https://github.com/Video-local/video-api) | 결과 저장, 사람 검수, 장면 검색, 숏폼 요청 (Django REST) |
+| [video-ui](https://github.com/Video-local/video-ui) | 화면: 영상 올리기, 추천 장면, 검수, 숏폼 만들기 (Django 템플릿) |
 
-## 단계 (`pipeline/stages.py`, 결과는 `outputs/<영상>/work/<단계>.json`)
-장르 정의는 `pipeline/genres.py` 한 곳: 단계, 단계 이름, 영상 올리기 칸, 상세 탭, 숏폼 화면, 저장 위치, 장면 검색 값 목록. api·ui 는 `config/genres.json` 을 그대로 쓴다.
+## 분석 단계
 
-### LoL 중계
-| 단계 | 내용 |
-|---|---|
-| header | op.gg 경기·세트 + Data Dragon → 팀·선수·챔피언·밴·결과, op.gg 세트 기록(킬·오브젝트 시각). 영상 안 읽음 |
-| preprocess | 영상 정보, 16kHz wav |
-| segments | 장면 전환(cut · dissolve · wipe, TransNetV2) + 구간별 화면 종류(live · replay · …) + 경기 구간 |
-| roi_ocr | 화면 고정 영역 OCR (시간·KDA·골드·팀 킬·타워 …) → 같은 값이 이어진 구간 |
-| asr | faster-whisper 해설 받아쓰기 + 고유명사 교정 |
-| timeline | 경기 이벤트. op.gg 가 있으면 킬·오브젝트는 op.gg, 킬당한 선수는 킬 피드 아이콘 매칭(없으면 KDA), 타워는 화면 숫자 |
-| context | 시계(영상 초 ↔ 경기 시각), 구간, 이벤트 태그(first_blood · multikill · teamfight), 초 단위 신호 |
-| shorts | 숏폼 후보: 컷을 해설로 이어 장면으로 묶고 킬·오브젝트 있는 장면을 고름, 이벤트별 클립. 순위·제목은 LLM(Gemini) + 코드 검사 |
+장르마다 필요한 단계만 돌립니다. 장면 나누기와 받아쓰기는 공통입니다.
 
-### 드라마
-| 단계 | 내용 |
-|---|---|
-| header | TMDB 작품·출연진·배우 사진 |
-| preprocess, segments, asr | LoL 과 같은 단계. 화면 종류 규칙은 쓰지 않고 장면만 나눈다 |
-| subtitles | 화면 자막 OCR |
-| characters | 얼굴을 묶고 TMDB 출연진 사진과 맞춤 |
-| voice | 목소리가 비슷한 대사를 묶어 말한 사람을 붙임. 근거가 부족하면 비워 둠 |
-| vlm | 컷마다 화면 설명 (Gemini 에 이미지를 보냄) |
-| highlights | 대사를 읽고 추천 장면을 고름 (Gemini) + 코드 검사 |
+| 장르 | 단계 |
+| --- | --- |
+| LoL 중계 | 경기 정보(op.gg) → 장면 나누기 → 화면 숫자 OCR → 해설 받아쓰기 → 경기 이벤트 → 추천 장면 |
+| 드라마 | 작품·출연진(TMDB) → 장면 나누기 → 받아쓰기 → 자막 OCR → 등장인물 → 목소리 묶기 → 장면 설명 → 추천 장면 |
 
-끝나면 `outputs/<영상>/analyzer.json`으로 묶는다. 드라마는 옆 파일(show · faces · cuts · highlights · run.json)도 만든다. LLM(Gemini)은 LoL 순위·제목과 요청 글 해석, 드라마 vlm·highlights 에 쓴다.
+## 핵심 구현
 
-숏폼 렌더(`pipeline/shorts/render.py`)는 단계가 아니라 요청마다: 고른 구간 → 1080x1920 mp4 (위 제목, 가운데 화면, 자막. 원본 소리 그대로) → `outputs/<영상>/shorts/<key>.mp4`.
+### 공통 엔진
 
-화면 좌표(1920x1080 기준)는 레이아웃 파일 하나에: `configs/lol/lck_2026.json`(LCK, 화면 종류 규칙·킬 피드 포함) · `worlds_2026.json`. header 리그로 `layouts.json`에서 고른다.
+**1. 장르는 정의 한 곳으로**
 
-## HTTP (:8001, `api/`)
-| 경로 | 내용 |
-|---|---|
-| `POST /jobs`, `GET /jobs/{id}`, `POST /jobs/{id}/cancel` | 파이프라인 실행 (한 번에 하나, `params`로 단계 설정 덮어쓰기) |
-| `POST /shorts`, `GET /shorts/{key}` | 숏폼 렌더 접수(줄 세움) · 상태 (끝나면 MinIO `shorts/<key>.mp4`) |
+장르마다 돌릴 단계, 단계 설정, 화면에 보일 단계 이름·업로드 칸·저장 위치를 `pipeline/genres.py` 한 곳에 모았습니다. analyzer가 시작할 때 이 정의를 `config/genres.json`으로 내보내고 api와 화면이 그대로 읽어, 장르를 더할 때 세 레포를 따로 고치지 않습니다. 장면 나누기(TransNetV2)와 받아쓰기(faster-whisper)는 모든 장르가 같이 씁니다.
 
-결과를 내주는 엔드포인트는 없다. 원본 영상 목록·재생은 api, 장면 검색도 api (12-04).
+**2. LLM은 고르고, 코드는 검사**
 
-작업 기록은 메모리에만 있어 서버를 다시 띄우면 사라진다 (결과 파일은 남음).
+LLM이 추천 장면과 순위·제목을 고르면(LoL은 경기 이벤트 후보에서, 드라마는 회차 대사 전체를 읽고) 코드가 다시 검사합니다.
+
+- 없는 대사 번호, 앞 순위와 겹치는 장면은 버림
+- 제목은 길이·형식 규칙과 실제 승패를 확인해 틀리면 버림
+- 구간은 장면 컷 경계까지 넓혀 말과 화면이 중간에 끊기지 않게 함
+- 같은 입력·모델·프롬프트면 지난 LLM 응답을 다시 써서 비용과 결과 흔들림을 줄임
+
+**3. 사람 검수를 분석에 반영**
+
+- 사람이 고친 컷·대사·등장인물은 원본 결과(`analyzer.json`)를 건드리지 않고 적용본(`analyzer_fix.json`)으로 만들고, 뒤 단계는 적용본만 읽음
+- 검수만 바뀌면 단계를 다시 돌리지 않고 적용본만 다시 만듦
+
+**4. 장르별 화면 구성으로 렌더**
+
+고른 구간들을 ffmpeg 한 번으로 이어 세로 1080x1920으로 렌더합니다. 화면 구성만 장르마다 다릅니다. LoL은 점수판과 KDA 표가 보이게 가운데를 자르고, 드라마는 인물이 잘리지 않게 원본 화면 전체를 두고 위아래를 흐린 배경으로 채웁니다. 결과는 임시 파일에 쓴 뒤 이름을 바꿔 반쯤 쓴 파일이 보이지 않게 합니다.
+
+**5. 덮어쓰지 않는 실행 기록**
+
+분석은 실행마다 새 폴더에 저장해 이전 결과를 덮어쓰지 않습니다. 단계가 실패하면 이유를 먼저 기록하고, 메모리 부족으로 강제 종료된 경우는 따로 알려 줍니다.
+
+### 장르별 판독
+
+**LoL: 킬 피드로 죽은 선수 찾기**
+
+한타 중에는 중계 화면이 바뀌어 KDA 표가 사라지고, op.gg에도 죽은 선수 정보가 없습니다. 킬 피드 줄을 진영 색 띠로 찾고 칸마다 이 경기 챔피언 10명의 초상화와 맞춰, 결승 1세트 죽은 선수를 **8 → 26/26** 채웠습니다.
+
+**드라마: 등장인물 이름 붙이기**
+
+얼굴을 1초에 한 프레임씩 찾아(InsightFace) 코사인 유사도 0.45 이상끼리 한 사람으로 묶고, TMDB 출연진 사진과 맞춰 이름을 붙입니다. 목소리가 비슷한 대사를 묶어 말한 사람도 붙이며, 근거가 부족하면 비워 둡니다.
 
 ## 실행
-보통은 `video-api`에서 `docker compose up`으로 같이 띄우고 ui 의 "영상 추가"에서 분석한다. 직접 돌릴 때:
-```
-docker compose exec analyzer python -m unittest discover -s tests          # 테스트 (video-api 폴더에서)
+
+보통은 [video-api](https://github.com/Video-local/video-api)에서 `docker compose up`으로 세 레포를 같이 띄웁니다.
+
+```bash
+docker compose exec analyzer python -m unittest discover -s tests   # 테스트 (video-api 폴더에서)
 python -m pipeline /data/game.mp4 --only header,preprocess,segments,roi_ocr,asr,timeline,context,shorts \
-  --set header.match=32655 --set header.set=1 [--start-sec 900 --max-sec 600]
+  --set header.match=32655 --set header.set=1
 ```
 
-원본 영상과 만든 숏폼은 비상업 개인 연구용으로만 쓰고 공개·배포하지 않으며 레포에 올리지 않는다. 드라마 vlm 단계는 컷 이미지를, 추천 장면 단계는 대사를 Gemini 에 보낸다 (`*.mp4`, `data/`, `outputs/`는 git 제외).
+단계별 입출력, MinIO 저장 위치, HTTP 엔드포인트는 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)에 있습니다.
+
+## 데이터 사용
+
+원본 영상과 만든 숏폼은 비상업 개인 연구용으로만 쓰고, 공개·배포하지 않으며 레포에 올리지 않습니다.
