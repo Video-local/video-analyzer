@@ -3,7 +3,7 @@
 요청은 genre 로 갈린다 (pydantic 판별 필드). 장르마다 context 모양이 다르고, 모르는 칸이 있으면 422.
     lol:   context {match, set, terms_extra, review}   (header 단계는 match·set 이 있어야 돈다)
     drama: context {tmdb_query, episode, review}       (drama header 단계가 TMDB 로 작품·출연진을 찾는다)
-    review (두 장르, 12-06): 사람 검수 전체 {cut_fixes, lines, added}. 단계 설정이 아니라 work/review.json 에 두고
+    review (두 장르, 12-06): 사람 검수 전체 {cut_fixes, lines, added, faces}. 단계 설정이 아니라 work/review.json 에 두고
            analyzer.json 을 만들 때 적용한다 (pipeline/review.py). null 이면 지난번 것 그대로.
 장르마다 돌릴 수 있는 단계는 pipeline/genres.py (못 돌리는 단계는 400).
 """
@@ -22,6 +22,7 @@ class Review(BaseModel):
     cut_fixes: list[dict] = []        # 사람이 고친 장면 전환 (pipeline/game/cut_fixes.py 형식)
     lines: list[dict] = []            # 대사 검수 [{line_id, asr_text, text, start_sec, end_sec, removed, merged_into, speaker}]
     added: list[dict] = []            # 사람이 추가한 대사 [{added_id, start_sec, end_sec, text, speaker}]
+    faces: list[dict] = []            # 사람이 고친 등장인물 (드라마) [{face_id: "char-<원래 배우 id>", person_id: 고친 배우 id | null, removed: [[시작, 끝]] 뺀 구간}]
 
 
 class LolContext(BaseModel):

@@ -41,6 +41,8 @@ line.fields  from_sec · to_sec · language · text (사람이 고쳤으면 고�
 장면은 segments 단계의 컷이다. 사람이 고친 컷(review.cut_fixes)이 있으면 그것을 적용한 컷이다 (pipeline/game/cut_fixes.py).
 cuts.json 은 원래 전환 그대로 (컷 검수가 이 번호로 저장).
 장면에 나온 인물은 얼굴이 잡힌 시각(times)으로 정한다 (characters 의 segment_ids 는 원래 구간 번호라서).
+사람이 다른 배우로 고친 얼굴 묶음(review.faces person_id)은 장면 인물 · 화면 인물 · 얼굴 · 목소리로 정한 말한 사람 모두 고친 배우다 (faces.json 은 원래 id).
+사람이 뺀 구간(review.faces removed)에서는 그 얼굴 묶음이 잡히지 않은 것으로 본다 (얼굴 시각 times 가 있는 결과만).
 대사는 시작 시각이 든 장면에, 장면 사이(전환 구간)면 바로 앞 장면, 첫 장면 앞이면 첫 장면에 넣는다.
 화면 기준 말한 사람(face): 대사 중 화면에 맞춘 인물이 한 명뿐이고 단역(못 맞춘 얼굴)도 없으면 그 사람,
 score 는 대사 시간 동안 그 사람 얼굴이 보인 비율. 반응 숏(듣는 사람 얼굴)이면 틀릴 수 있다.
@@ -201,8 +203,14 @@ def _assemble(work_dir: Path, meta: dict | None, rv: dict | None, voice: bool) -
     rng = {"from_sec": start, "to_sec": end}
 
     all_faces = chars.get("faces", [])
-    faces = [f for f in all_faces if f.get("tmdb_person_id") is not None]
+    faces = [f for f in all_faces if f.get("tmdb_person_id") is not None]  # faces.json 은 원래 배우 id 그대로 (api 얼굴 검수가 이 id 로 저장)
     extras = [f for f in all_faces if f.get("tmdb_person_id") is None]
+    moved = review.face_map(rv)  # 사람이 고친 등장인물: 이 얼굴 묶음은 사실 다른 배우
+    gone = review.face_cuts(rv)  # 사람이 뺀 얼굴: 이 구간에서는 이 얼굴 묶음이 아님 (잡힌 시각 times 에서 뺀다)
+    people = [{**f, "tmdb_person_id": moved.get(f["tmdb_person_id"], f["tmdb_person_id"]),
+               **({"times": [t for t in f.get("times") or [] if not any(a <= t < b for a, b in gone[f["tmdb_person_id"]])]}
+                  if f["tmdb_person_id"] in gone and f.get("times") else {})} for f in faces]
+    renamed = {char_id(a): char_id(b) for a, b in moved.items()}
     fps = chars.get("sample_fps") or 1.0
 
     trans = {t["id"]: t for t in cut_src.get("transitions") or []}
@@ -216,18 +224,19 @@ def _assemble(work_dir: Path, meta: dict | None, rv: dict | None, voice: bool) -
                         "vision": seen.get(_span_key(s["start_sec"], s["end_sec"]))},
              "children": []} for s in segments]
     by_segment = {s["id"]: c for s, c in zip(segments, cuts)}
-    for f in faces:  # 얼굴 수가 많은 사람 순으로 장면에 넣는다
+    for f in people:  # 얼굴 수가 많은 사람 순으로 장면에 넣는다 (두 얼굴 묶음이 같은 배우면 한 번만)
         # 얼굴이 잡힌 시각(times)이 있으면 늘 시각으로 정한다: 고친 컷이든 아니든 같은 방식이어야
         # 컷 하나를 고쳤을 때 다른 컷의 인물이 바뀌지 않는다 (vlm 은 인물 이름이 바뀐 컷을 다시 묻는다)
         if f.get("times"):
             for c in cuts:
-                if _hits(f, c["fields"]["from_sec"], c["fields"]["to_sec"] - 1e-6):
+                if _hits(f, c["fields"]["from_sec"], c["fields"]["to_sec"] - 1e-6) and \
+                        char_id(f["tmdb_person_id"]) not in c["fields"]["characters"]:
                     c["fields"]["characters"].append(char_id(f["tmdb_person_id"]))
             continue
         if fixed:  # 시각이 없는 옛 결과: 구간 번호가 바뀌었으므로 붙이지 않는다
             continue
         for sid in f.get("segment_ids") or []:
-            if sid in by_segment:
+            if sid in by_segment and char_id(f["tmdb_person_id"]) not in by_segment[sid]["fields"]["characters"]:
                 by_segment[sid]["fields"]["characters"].append(char_id(f["tmdb_person_id"]))
 
     # voice 결과는 대사 id 로 (예전 결과는 정수 번호 → line-NNN)
@@ -236,13 +245,13 @@ def _assemble(work_dir: Path, meta: dict | None, rv: dict | None, voice: bool) -
     fixed_lines, removed, line_info = review.lines(sorted(asr.get("lines", []), key=lambda x: x["start_sec"]), rv,
                                                    added_id=added_line_id)
     for ln in fixed_lines:
-        node = _line(ln, faces, extras, fps)
+        node = _line(ln, people, extras, fps)
         orig = ln.get("asr") or ln  # 자막은 ASR 시각으로 읽었다
         sub = subs.get(ln["id"]) if ln.get("source") != "human" else None  # 한국어가 아닌 대사의 화면 한국어 자막 (subtitles 단계)
         # 읽은 시각이 이 대사 안일 때만 (asr 을 다시 돌리면 대사 번호가 새로 매겨져 예전 자막이 다른 대사를 가리킬 수 있다)
         if sub and sub.get("t") is not None and orig["start_sec"] - 0.05 <= sub["t"] <= orig["end_sec"] + 0.05:
             node["fields"]["subtitle"] = {"text": sub["text"], "score": sub["score"]}
-        _apply_voice(node["fields"], ln, voiced.get(node["id"]), ln.get("human_speaker"))
+        _apply_voice(node["fields"], ln, voiced.get(node["id"]), ln.get("human_speaker"), renamed)
         _cut_at(cuts, ln["start_sec"])["children"].append(node)
 
     _name_people(cuts, {char_id(c["tmdb_person_id"]): person_name(c) for c in meta.get("cast") or []})
@@ -339,17 +348,22 @@ def _cut_at(cuts: list[dict], t: float) -> dict:
     return target
 
 
-def _apply_voice(fields: dict, ln: dict, v: dict | None, human: str | None) -> None:
+def _apply_voice(fields: dict, ln: dict, v: dict | None, human: str | None, renamed: dict[str, str] | None = None) -> None:
     """말한 사람: 사람이 이 대사에 정한 이름 > 목소리 묶음 이름(사람·얼굴 표로 정함) > 얼굴(화면에 한 명). voice_group 도 붙인다.
-    목소리 결과는 대사 시각이 같을 때만 쓴다 (asr 을 다시 돌려 대사가 바뀌면 voice 를 다시 돌릴 때까지 얼굴 방식)."""
-    if v is not None and (abs(v.get("start_sec", -1) - ln["start_sec"]) > 0.01 or abs(v.get("end_sec", -1) - ln["end_sec"]) > 0.01):
+    목소리 결과는 대사 시각이 같을 때만 쓴다 (asr 을 다시 돌려 대사가 바뀌면 voice 를 다시 돌릴 때까지 얼굴 방식).
+    시각은 지금 대사(사람이 고친 시간)나 ASR 원래 시각 중 하나와 같으면 된다: voice 를 돈 뒤 사람이 시간만 고친 대사도
+    목소리 묶음이 그대로 붙는다 (12-06). 얼굴로 정한 목소리 이름은 사람이 고친 등장인물(renamed)로 바꾼다."""
+    if v is not None and not any(abs(v.get("start_sec", -1) - x["start_sec"]) <= 0.01 and abs(v.get("end_sec", -1) - x["end_sec"]) <= 0.01
+                                 for x in (ln, ln.get("asr") or ln)):
         v = None  # 대사가 바뀜 (asr 을 다시 돌림) → voice 를 다시 돌릴 때까지 쓰지 않음
     if v is not None and v.get("group") is not None:
         fields["voice_group"] = voice_id(v["group"])
     if human:
         fields["speaker"] = {"id": human, "source": "human", "score": 1.0}
     elif v and v.get("speaker"):
-        fields["speaker"] = {"id": v["speaker"], "source": "human" if v.get("source") == "human" else "voice", "score": v.get("sim")}
+        manual = v.get("source") == "human"
+        sp = v["speaker"] if manual else (renamed or {}).get(v["speaker"], v["speaker"])
+        fields["speaker"] = {"id": sp, "source": "human" if manual else "voice", "score": v.get("sim")}
 
 
 def _line(ln: dict, faces: list[dict], extras: list[dict], fps: float) -> dict:
@@ -362,7 +376,9 @@ def _line(ln: dict, faces: list[dict], extras: list[dict], fps: float) -> dict:
     if ln.get("source") == "human":
         fields["source"], fields["added_id"] = "human", ln["added_id"]
     a, b = ln["start_sec"] - 0.5 / fps, ln["end_sec"] + 0.5 / fps  # 검사 간격의 절반씩 넓힘 (짧은 대사도 검사 한 번은 들어오게)
-    seen = {char_id(f["tmdb_person_id"]): _hits(f, a, b) for f in faces}
+    seen = {}
+    for f in faces:  # 두 얼굴 묶음이 같은 배우(사람이 고침)면 잡힌 횟수를 더한다
+        seen[char_id(f["tmdb_person_id"])] = seen.get(char_id(f["tmdb_person_id"]), 0) + _hits(f, a, b)
     on_screen = [c for c, n in seen.items() if n]
     speaker = None
     if len(on_screen) == 1 and not any(_hits(f, a, b) for f in extras):

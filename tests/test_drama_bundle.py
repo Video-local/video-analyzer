@@ -120,6 +120,52 @@ class DramaBundleTest(unittest.TestCase):
         f2 = d["segments"][1]["children"][0]["fields"]
         self.assertEqual((f2["on_screen"], f2["speaker"]), ([], None))
 
+    def test_face_fix_renames_person(self):
+        """사람이 고친 등장인물(review faces): 장면 인물 · 화면 인물 · 얼굴 · 목소리로 정한 말한 사람을 고친 배우로, faces.json 은 원래 id."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "ep1"
+            make(root)
+            chars = json.loads((root / "work" / "characters.json").read_text())
+            chars["result"]["faces"][1]["times"] = [3.0, 25.0]
+            (root / "work" / "characters.json").write_text(json.dumps(chars))
+            stage(root / "work", "voice", {"lines": [{"line_id": 2, "start_sec": 19.7, "end_sec": 21, "group": 1,
+                                                      "speaker": "char-10", "source": "face", "sim": 0.8}]})
+            meta = {**META, "cast": META["cast"] + [{"tmdb_person_id": 20, "actor": "배우2", "role": "조연", "order": 1}]}
+            rv = {"faces": [{"face_id": "char-10", "person_id": 20}]}
+            d = bundle.build(root, meta, rv)
+            parts = bundle.files(root, meta)
+        self.assertEqual(d["segments"][0]["fields"]["characters"], [{"id": "char-20", "name": "조연"}])
+        f1 = d["segments"][0]["children"][0]["fields"]
+        self.assertEqual((f1["on_screen"], f1["speaker"]["id"]), ([{"id": "char-20", "name": "조연"}], "char-20"))
+        self.assertEqual(d["segments"][1]["children"][0]["fields"]["speaker"]["id"], "char-20")  # 목소리 묶음 이름도
+        self.assertEqual([f["id"] for f in parts["faces.json"]["faces"]], ["char-10"])
+
+    def test_face_removed_from_cut(self):
+        """사람이 이 컷 구간에서 뺀 얼굴(review faces removed): 그 구간에서는 장면 인물 · 화면 인물 · 얼굴로 정한 말한 사람이 아님."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "ep1"
+            make(root)
+            chars = json.loads((root / "work" / "characters.json").read_text())
+            chars["result"]["faces"][1]["times"] = [3.0, 25.0]
+            (root / "work" / "characters.json").write_text(json.dumps(chars))
+            d = bundle.build(root, META, {"faces": [{"face_id": "char-10", "person_id": None, "removed": [[0, 10]]}]})
+        self.assertEqual([c["fields"]["characters"] for c in d["segments"]], [[], [], [{"id": "char-10", "name": "주인공"}]])
+        f1 = d["segments"][0]["children"][0]["fields"]
+        self.assertEqual((f1["on_screen"], f1["speaker"]), ([], None))
+
+    def test_voice_kept_after_time_fix(self):
+        """voice 를 돈 뒤 사람이 시간만 고친 대사: ASR 원래 시각과 맞으면 목소리 묶음 · 말한 사람을 그대로 붙인다."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "ep1"
+            make(root)
+            stage(root / "work", "voice", {"lines": [{"line_id": 1, "start_sec": 2, "end_sec": 4, "group": 3,
+                                                      "speaker": "char-10", "source": "voice", "sim": 0.7}]})
+            rv = {"lines": [{"line_id": 1, "asr_text": "안녕", "text": None, "start_sec": 2.5, "end_sec": 4.2,
+                             "removed": False, "merged_into": None, "speaker": None}]}
+            f = bundle.build(root, META, rv)["segments"][0]["children"][0]["fields"]
+        self.assertEqual((f["from_sec"], f["voice_group"], f["speaker"]["id"], f["speaker"]["source"]),
+                         (2.5, "voice-03", "char-10", "voice"))
+
     def test_no_speaker_when_extra_or_two_people_on_screen(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "ep1"

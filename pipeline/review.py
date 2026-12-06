@@ -14,8 +14,13 @@ analyzer_fix.json 을 만들 때(drama/bundle · game/bundle) 와 LoL context �
      "lines": [{"line_id": 46, "asr_text": "ASR 원문", "text": "고친 문장" | null, "start_sec": 1.0 | null,
                 "end_sec": 2.0 | null, "removed": false, "merged_into": null, "speaker": "char-1234" | null}],
                                        대사 검수 13 · 29 · 30번 (null 이면 ASR 값 그대로)
-     "added": [{"added_id": 3, "start_sec": 1.0, "end_sec": 2.0, "text": "...", "speaker": "char-1234" | null}]}
+     "added": [{"added_id": 3, "start_sec": 1.0, "end_sec": 2.0, "text": "...", "speaker": "char-1234" | null}],
                                        사람이 추가한 대사 26~28번
+     "faces": [{"face_id": "char-1234", "person_id": 5678 | null, "removed": [[10.0, 14.5], ...]}]}
+                                       사람이 고친 등장인물 (드라마, faces.json 은 원래 id 그대로)
+                                       person_id (24번): 그 얼굴 묶음은 사실 이 배우 (null 이면 그대로). 장면 인물 · 화면 인물 ·
+                                                  얼굴 · 목소리로 정한 말한 사람을 그 배우로 바꾼다
+                                       removed (31번): 이 구간(컷 시각 [시작, 끝))에서는 이 얼굴 묶음이 아님 → 그 구간의 얼굴 검출을 뺀다
 
 대사 수정은 그 번호 대사의 ASR 원문이 asr_text 와 같을 때만 적용한다 (asr 를 다시 돌려 번호가 바뀌면 낡은 수정, api 와 같은 기준).
 """
@@ -24,13 +29,40 @@ import json
 from pathlib import Path
 
 FILE = "review.json"
-EMPTY = {"cut_fixes": [], "lines": [], "added": []}
+EMPTY = {"cut_fixes": [], "lines": [], "added": [], "faces": []}
 FIX_BUNDLE = "analyzer_fix.json"  # 검수를 적용한 analyzer.json (원본 analyzer.json 은 그대로)
 
 
 def has(review: dict | None) -> bool:
     """적용할 검수가 하나라도 있는지 (예전 결과의 말한 사람 이름표 labels 포함)."""
     return any((review or {}).get(k) for k in (*EMPTY, "labels"))
+
+
+def face_map(review: dict | None) -> dict[int, int]:
+    """사람이 고친 등장인물 → {원래 TMDB 배우 id: 고친 배우 id} (같은 배우로 확정한 것은 뺀다)."""
+    out = {}
+    for f in (review or {}).get("faces") or []:
+        try:
+            old, new = int(str(f["face_id"]).removeprefix("char-")), int(f["person_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if old != new:
+            out[old] = new
+    return out
+
+
+def face_cuts(review: dict | None) -> dict[int, list[tuple[float, float]]]:
+    """사람이 뺀 얼굴 (31번) → {원래 TMDB 배우 id: [(시작, 끝), ...]}: 이 구간에서는 이 얼굴 묶음이 아니다."""
+    out = {}
+    for f in (review or {}).get("faces") or []:
+        try:
+            pid = int(str(f["face_id"]).removeprefix("char-"))
+            spans = [(float(a), float(b)) for a, b in f.get("removed") or []]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if spans:
+            out[pid] = spans
+    return out
 
 
 def bundle_file(work_dir: Path) -> Path:
