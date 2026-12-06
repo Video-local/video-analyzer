@@ -87,6 +87,22 @@ class AppTest(unittest.TestCase):
         self.assertEqual((missing.status_code, escape.status_code, ok.status_code, busy.status_code), (404, 404, 200, 409))
         self.assertEqual(ok.json(), out)
         self.assertEqual(run.call_args.args[1]["lines"][0]["text"], "b")
+        self.assertEqual(bv.BUSY, set())  # 끝나면 비운다
+
+    def test_job_waits_for_bundle(self):
+        """적용본을 만드는 중인 영상(구간 폴더 포함)은 분석을 시작하지 않는다 (409, 같은 폴더에 동시에 쓰지 않게)."""
+        import tempfile
+        from unittest import mock
+        from api.bundles import views as bv
+        from api.jobs import views as jv
+
+        body = {"job_id": "j2", "video": "ep1.mp4", "stages": ["asr"], "genre": "drama", "context": {"episode": 1}}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(jv, "video_path", return_value=Path(tmp) / "ep1.mp4"), \
+             mock.patch.dict(jv.JOBS, clear=True), mock.patch.object(bv, "BUSY", {"ep1_900-1500s"}), \
+             mock.patch.object(jv.subprocess, "Popen") as popen:
+            r = self.client.post("/jobs", json=body)
+        self.assertEqual(r.status_code, 409)
+        popen.assert_not_called()
 
     def test_health(self):
         res = self.client.get("/health")

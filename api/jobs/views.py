@@ -74,6 +74,10 @@ def create_job(body: JobCreate):
             raise HTTPException(404, str(e)) from e
         if any(j.proc.poll() is None for j in JOBS.values()):
             raise HTTPException(409, "다른 분석이 진행 중입니다")
+        from api.bundles import views as bundles
+
+        if any(bundles.same_video(w, video.stem) for w in bundles.BUSY):  # 같은 폴더에 동시에 쓰지 않게 (몇 초면 끝남)
+            raise HTTPException(409, "이 영상의 검수 적용본을 만드는 중입니다. 잠시 뒤 다시 시도하세요")
 
         log_path = OUTPUTS / video.stem / "work" / "job.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)

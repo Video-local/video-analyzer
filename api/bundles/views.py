@@ -16,6 +16,7 @@ from api.paths import OUTPUTS
 log = logging.getLogger(__name__)
 router = APIRouter()
 _lock = threading.Lock()
+BUSY: set[str] = set()  # 지금 적용본을 만드는 결과 폴더 (/jobs 가 같은 폴더 분석을 시작하지 않게, jobs.create_job)
 
 
 @router.post("/bundles", response_model=BundleState)
@@ -29,26 +30,31 @@ def rebuild(body: BundleCreate):
     work_dir = OUTPUTS / body.work_name
     if work_dir.parent != OUTPUTS or not work_dir.is_dir():
         raise HTTPException(404, f"분석한 결과가 없습니다: {body.work_name}")
-    if _analyzing(body.work_name):
-        raise HTTPException(409, "이 영상을 분석하고 있습니다")
-    with _lock:
-        try:
+    with jobs._lock:  # 분석 시작(jobs.create_job)과 같은 락: 확인과 BUSY 표시 사이에 작업이 끼어들지 않게
+        if _analyzing(body.work_name):
+            raise HTTPException(409, "이 영상을 분석하고 있습니다")
+        BUSY.add(body.work_name)
+    try:
+        with _lock:
             out = rebundle.run(work_dir, body.review.model_dump())
-        except FileNotFoundError as e:
-            raise HTTPException(404, str(e)) from e
-        except Exception as e:  # noqa: BLE001 — 저장소 오류 등
-            log.exception("검수 적용본을 못 만듦: %s", body.work_name)
-            raise HTTPException(502, f"검수 적용본을 만들지 못했습니다: {type(e).__name__}: {e}") from e
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e)) from e
+    except Exception as e:  # noqa: BLE001 — 저장소 오류 등
+        log.exception("검수 적용본을 못 만듦: %s", body.work_name)
+        raise HTTPException(502, f"검수 적용본을 만들지 못했습니다: {type(e).__name__}: {e}") from e
+    finally:
+        with jobs._lock:
+            BUSY.discard(body.work_name)
     return BundleState(**out)
 
 
 def _analyzing(work_name: str) -> bool:
-    """그 결과 폴더를 쓰는 분석 작업이 돌고 있는지 (구간 분석 폴더 <영상>_900-1500s 포함)."""
+    """그 결과 폴더를 쓰는 분석 작업이 돌고 있는지 (구간 분석 폴더 <영상>_900-1500s 포함). jobs._lock 안에서 부른다."""
     from pathlib import Path
 
-    with jobs._lock:
-        for j in jobs.JOBS.values():
-            stem = Path(j.spec.video).stem
-            if j.proc.poll() is None and (work_name == stem or work_name.startswith(stem + "_")):
-                return True
-    return False
+    return any(j.proc.poll() is None and same_video(work_name, Path(j.spec.video).stem) for j in jobs.JOBS.values())
+
+
+def same_video(work_name: str, stem: str) -> bool:
+    """결과 폴더 work_name 이 영상 stem 의 것인지 (구간 분석 폴더 <영상>_900-1500s 포함)."""
+    return work_name == stem or work_name.startswith(stem + "_")
