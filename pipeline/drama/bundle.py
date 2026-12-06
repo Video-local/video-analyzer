@@ -163,7 +163,7 @@ def _meta(work_dir: Path, meta: dict | None) -> dict:
 
 
 def build(work_dir: Path, meta: dict | None = None, review: dict | None = None, voice: bool = True) -> dict:
-    """드라마 단계 결과 → 검수를 적용한 analyzer.json (= analyzer_fix.json, 검수가 없으면 원본과 같음). 원본은 build_original.
+    """드라마 단계 결과 → 검수를 적용한 analyzer.json (= analyzer_fix.json, 검수가 없으면 원본과 같음). 원본은 build(review=review.EMPTY).
 
     Args:
         work_dir: 회차 작업 디렉터리 (work/ 아래 단계 결과).
@@ -172,11 +172,6 @@ def build(work_dir: Path, meta: dict | None = None, review: dict | None = None, 
         voice: False 면 목소리 결과를 섞지 않는다 (voice 단계가 얼굴로만 정한 말한 사람을 볼 때).
     """
     return _assemble(work_dir, meta, review, voice)[0]
-
-
-def build_original(work_dir: Path, meta: dict | None = None) -> dict:
-    """분석 원본 analyzer.json (사람 검수를 안 섞음)."""
-    return _assemble(work_dir, meta, dict(review.EMPTY), True)[0]
 
 
 def files(work_dir: Path, meta: dict | None = None) -> dict[str, dict | None]:
