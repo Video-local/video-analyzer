@@ -28,24 +28,12 @@ class ShortCreate(BaseModel):
     layout: Literal["lol", "drama"] = "lol"        # 화면 구성 (pipeline/shorts/render.py LAYOUTS). 12-01 드라마 추가
 
 
-class QueryRequest(BaseModel):
-    """모음형 숏폼 요청 글 → 조건 (POST /shorts/query)."""
-    text: str = Field(min_length=1, max_length=200)
-    players: dict[str, str]                        # {슬롯: "팀 이름 (챔피언)"} 이 경기 선수
-
-
-class QueryResult(BaseModel):
-    filter: dict[str, str] = {}   # {killer: 슬롯, type: kill|objective|tower, team: blue|red, tag: first_blood|multikill|teamfight}
-    title: str | None = None      # 10자 이내 제목 제안
-    note: str | None = None       # 조건으로 못 나타낸 부분
-    error: str | None = None      # LLM 을 못 썼으면 이유 (filter 는 비어 있음)
-
-
 class ShortState(BaseModel):
     key: str
     work_name: str                # outputs/<work_name>/shorts/<key>.mp4
     status: ShortStatus
-    output: str | None = None     # 결과 mp4 (OUTPUTS 기준 상대 경로). succeeded 일 때
+    output: str | None = None     # 결과 mp4 (OUTPUTS 기준 상대 경로, analyzer 작업 공간). succeeded 일 때
+    storage_key: str | None = None  # MinIO 의 결과 mp4 (shorts/<key>.mp4). api 는 이것만 쓴다
     duration_sec: float | None = None
     render_sec: float | None = None  # ffmpeg 렌더에 걸린 시간
     size_bytes: int | None = None

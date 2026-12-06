@@ -44,7 +44,7 @@ class DecideTest(unittest.TestCase):
                    {"rank": 5, "start_line": 99, "end_line": 99, "titles": ["없음"], "reason": ""}]    # 없는 대사 → 버림
         out = highlights.decide(data_with_lines(), PEOPLE, answers)
         self.assertEqual([(h["id"], h["rank"], h["title"]) for h in out], [("hl-1", 1, "주인공의 첫 인사"), ("hl-2", 2, "비밀 고백")])
-        self.assertEqual(out[0]["line_ids"], ["line-001", "line-002"])
+        self.assertEqual(out[0]["line_ids"], ["line-1", "line-2"])  # analyzer.json 대사 id 그대로
         h1, h2 = out
         self.assertEqual((h1["start_sec"], h1["end_sec"], h1["cuts"], h1["characters"]), (0, 10, ["cut-1"], ["char-10"]))  # 컷 경계로
         self.assertEqual((h2["start_sec"], h2["end_sec"], h2["cuts"]), (10, 30, ["cut-2", "cut-3"]))

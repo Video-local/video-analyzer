@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from pipeline import review
 from pipeline.drama import bundle, vlm
 from tests.test_drama_bundle import META, make, stage
 
@@ -64,10 +65,10 @@ class VlmTest(unittest.TestCase):
             (root / "work" / "characters.json").write_text(json.dumps(chars))
             self._run(root, FakeGemini())  # 기준 (컷 3개)
             fixes = [{"transition_id": None, "start_sec": 25.0, "end_sec": 25.0, "kind": "cut"}]  # 마지막 컷 가운데에 전환 추가
-            out = self._run(root, gem, cut_fixes=fixes)
+            review.save(root, {"cut_fixes": fixes})  # api 가 넘긴 검수는 run_pipeline 이 한 곳에 둔다
+            out = self._run(root, gem)
             self.assertEqual(out["usage"]["reused"], 2)       # 앞 두 컷은 지난 답
             self.assertEqual(len(out["cuts"]), 4)              # 20~25 · 25~30 두 컷만 새로 물음
-            self.assertEqual(json.loads((root / "work" / "cut_fixes.json").read_text()), fixes)  # 한 곳에 저장
             again = FakeGemini()
             self._run(root, again)  # 고친 컷 그대로 다시: 묻지 않음
             self.assertEqual(again.calls, 0)
@@ -98,7 +99,7 @@ class VlmTest(unittest.TestCase):
         self.assertEqual(c[1]["desc"][:3], "가경이")                       # 빠졌던 컷은 다시 물어 채움
         self.assertEqual(out["cuts_described"], 3)
         self.assertEqual(out["usage"]["calls"], 3)
-        self.assertEqual(d["schema_version"], "3.5.0")
+        self.assertEqual(d["schema_version"], "3.6.0")
         self.assertEqual(d["segments"][0]["fields"]["vision"]["action"], "walk")
         self.assertNotIn("frames_sec", d["segments"][0]["fields"]["vision"])  # 보낸 프레임 시각은 work/vlm.json 에만
         self.assertIn("[줄거리] 줄거리", vlm.show_text({"name": "작품", "overview": "줄거리"}, [], {}))

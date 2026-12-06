@@ -44,14 +44,14 @@ DEFAULT_PARAMS = {
     "teamfight_kills": 3,
     "cut_window_sec": 5.0,       # cut_rate: 앞뒤 이 초 안 전환 수
     "step_sec": 1.0,
-    "cut_fixes": [],             # 사람이 고친 장면 전환 (api 가 9번으로 넘긴다, cut_fixes.py). 원본 segments.json 은 그대로
 }
 CLOCK_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
 GOLD_RE = re.compile(r"^(\d{1,3}(?:\.\d)?)K$")
 
 
 def run(video: Path, work_dir: Path, params: dict | None = None) -> Path:
-    """work/context.json 을 만든다. 영상은 읽지 않는다 (소리 크기는 work/audio.wav)."""
+    """work/context.json(분석 원본 컷 구간)을 만든다. 사람이 고친 컷(work/review.json)이 있으면 그 컷으로 나눈 것을
+    work/context_fix.json 에 따로 (analyzer_fix.json · shorts 가 읽음, 없으면 지운다). 영상은 읽지 않는다 (소리 크기는 work/audio.wav)."""
     p = {**DEFAULT_PARAMS, **(params or {})}
     load = lambda s: _result(work_dir, s)
     roi = load("roi_ocr")
@@ -59,20 +59,28 @@ def run(video: Path, work_dir: Path, params: dict | None = None) -> Path:
         raise FileNotFoundError("context 는 work/roi_ocr.json 이 필요합니다 (roi_ocr 단계 먼저)")
     pre = load("preprocess") or {}
     segments = load("segments")
-    if segments and p["cut_fixes"]:
-        from pipeline.game import cut_fixes
-        segments, applied = cut_fixes.apply(segments, p["cut_fixes"])
-        p["cut_fixes_applied"] = applied
-        log.info("context: 사람이 고친 컷 적용 %s", applied)
-    result = build_context(
-        header=load("header"), runs=roi["runs"], timeline=load("timeline"), segments=segments,
+    loud = loudness(work_dir / "work" / "audio.wav", p["step_sec"])
+    make = lambda segs: build_context(
+        header=load("header"), runs=roi["runs"], timeline=load("timeline"), segments=segs,
         lines=(load("asr") or {}).get("lines", []),
         duration=pre.get("duration_sec") or max((r["end_sec"] for r in roi["runs"]), default=0.0),
-        loudness=loudness(work_dir / "work" / "audio.wav", p["step_sec"]), p=p,
-        start=pre.get("range_start_sec") or 0.0)
+        loudness=loud, p=p, start=pre.get("range_start_sec") or 0.0)
+    result = make(segments)
     log.info("context: clock %d구간, 구간 %d, 이벤트 %d, 경기 %s", len(result.clock), len(result.segments),
              len(result.events), result.game)
+    from pipeline import review
+
+    fixed, applied = review.segments(segments, review.load(work_dir / "work"))  # 원본 segments.json 은 그대로
+    fix_path = stage_path(work_dir, FIX_STAGE)
+    if fixed is not None:
+        log.info("context: 사람이 고친 컷 적용 %s → %s", applied, FIX_STAGE)
+        save_stage(work_dir, FIX_STAGE, make(fixed), p | {"cut_fixes_applied": applied})
+    else:
+        fix_path.unlink(missing_ok=True)  # 고친 컷을 다 지웠으면 예전 것이 남지 않게
     return save_stage(work_dir, "context", result, p)
+
+
+FIX_STAGE = "context_fix"  # 사람이 고친 컷으로 나눈 context (work/context_fix.json)
 
 
 def _result(work_dir: Path, stage: str) -> dict | None:

@@ -7,6 +7,8 @@
 - 같은 내용: 기존 상태를 돌려준다. 실패한 것이면 다시 줄을 세운다 (재시도)
 - 다른 내용: 409
 - 서버를 다시 띄워 기록이 없어도 결과 파일(shorts/<key>.mp4 + .json)이 있으면 succeeded 로 돌려준다
+
+렌더가 끝나면 MinIO shorts/<key>.mp4 에 올리고 storage_key 로 알려 준다 (api 는 파일을 옮기지 않는다).
 """
 
 import json
@@ -19,7 +21,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
 from api.paths import OUTPUTS, video_path
-from api.shorts.schemas import QueryRequest, QueryResult, ShortCreate, ShortState
+from api.shorts.schemas import ShortCreate, ShortState
 from pipeline.shorts.render import render
 
 log = logging.getLogger(__name__)
@@ -76,14 +78,6 @@ def create_short(body: ShortCreate):
         return _state(SHORTS[body.key])
 
 
-@router.post("/shorts/query", response_model=QueryResult)
-def query_short(body: QueryRequest):
-    """모음형 숏폼 요청 글 → 조건 (LLM, pipeline/shorts/query.py). LLM 을 못 쓰면 error 만 채운다 (200)."""
-    from pipeline.shorts import query
-
-    return QueryResult(**query.parse(body.text, body.players))
-
-
 @router.get("/shorts/{key}", response_model=ShortState)
 def get_short(key: str):
     """숏폼 상태. 없는 key 면 404 (서버를 다시 띄웠으면 api 가 같은 내용으로 다시 보내면 된다)."""
@@ -98,8 +92,25 @@ def _from_disk(spec: ShortCreate) -> Short | None:
     out = _out_path(spec)
     meta_path = out.with_suffix(".json")
     if out.exists() and meta_path.exists():
-        return Short(spec=spec, status="succeeded", meta=json.loads(meta_path.read_text(encoding="utf-8")))
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        try:
+            meta = _publish(out, spec.key, meta)  # api 가 숏폼을 지웠다가 다시 만들 수 있어 저장소에 다시 올린다
+        except Exception as e:  # 저장소가 잠깐 끊김: 500 대신 실패로 알린다 (같은 요청을 다시 보내면 다시 올린다, 12-04 코드 리뷰)
+            log.exception("숏폼 %s 저장소에 못 올림", spec.key)
+            return Short(spec=spec, status="failed", error=f"저장소(MinIO)에 올리지 못했습니다: {e}")
+        return Short(spec=spec, status="succeeded", meta=meta)
     return None
+
+
+def _publish(out: Path, key: str, meta: dict) -> dict:
+    """렌더 결과를 MinIO shorts/<key>.mp4 에 올리고 렌더 기록(.json)에 storage_key 를 남긴다."""
+    from pipeline import store
+
+    if not store.enabled():
+        return meta
+    meta = {**meta, "storage_key": store.publish_short(out, key)}
+    out.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    return meta
 
 
 def _ensure_worker() -> None:
@@ -122,6 +133,7 @@ def _work() -> None:
             meta = render(video_path(spec.video), _out_path(spec), [s.model_dump() for s in spec.segments],
                           title_lines=spec.title_lines, captions=[c.model_dump() for c in spec.captions],
                           layout=spec.layout)
+            meta = _publish(_out_path(spec), spec.key, meta)
             result = ("succeeded", meta, None)
         except Exception as e:  # ffmpeg 실패, 파일 없음 등. 워커는 멈추지 않는다
             log.exception("숏폼 %s 렌더 실패", spec.key)
@@ -138,5 +150,6 @@ def _state(short: Short) -> ShortState:
     return ShortState(
         key=short.spec.key, work_name=work_name, status=short.status,
         output=f"{work_name}/shorts/{short.spec.key}.mp4" if short.status == "succeeded" else None,
+        storage_key=meta.get("storage_key") if short.status == "succeeded" else None,
         duration_sec=meta.get("duration_sec"), render_sec=meta.get("render_sec"), size_bytes=meta.get("size_bytes"),
         attempts=short.attempts, queue_position=position, error=short.error)

@@ -1,8 +1,13 @@
-"""analyzer.json (드라마, schema_version "3.5.0"): 영상·작품 기본 정보(header)와 본문(장면 → 대사)만 둔다.
+"""analyzer.json (드라마, schema_version "3.6.0"): 영상·작품 기본 정보(header)와 본문(장면 → 대사)만 둔다.
+analyzer.json 은 분석 원본 그대로다. 사람 검수(pipeline/review.py, work/review.json)가 있으면 그것을 적용한 같은 모양을
+analyzer_fix.json 에 따로 쓴다 (12-06, 3.6.0): 장면은 고친 컷, 대사는 고친 문장 · 시간, 지운(합친) 대사는 빼고 사람이 추가한 대사는 넣는다.
+vlm · voice · highlights 는 build() 로 고친 것을 그때 만들어 읽고, scene_index · api 는 analyzer_fix.json(없으면 analyzer.json)을 읽는다.
 
-    {schema_version: "3.5.0", created_at,
+    {schema_version: "3.6.0", created_at,
      header:   {video: {id, genre: "drama", range: {from_sec, to_sec}},
                 show:  {tmdb_id, name, episode, episode_title},
+                review: (analyzer_fix.json 에만) {cut_fixes, lines: {fixed, removed, added, stale}, removed_lines: [지운 대사
+                         ASR 그대로 {id, from_sec, to_sec, language, text, merged_into}]}  (적용 집계. api 검수 화면이 지운 대사를 보여 줄 때),
                 segment_types: 필드 설명서},
      segments: [cut{id, type, fields, children: [line{id, type, fields}]}]  시간순}
 
@@ -24,16 +29,17 @@ cut.fields   from_sec · to_sec
                             id 는 cuts.json 의 원래 전환 (사람이 추가한 전환이면 null)
              characters     이 장면에 얼굴이 나온 인물 [{id, name}]
              vision         화면 설명 {desc, action, emotion, intensity, same_as_prev} (vlm 단계). 컷 시각이 vlm 때와 다르면 null
-line.fields  from_sec · to_sec · language · text (교정했으면 raw · fixes)
+line.fields  from_sec · to_sec · language · text (사람이 고쳤으면 고친 값, 교정했으면 raw · fixes)
+             asr         사람이 문장·시간을 고쳤으면 ASR 원래 값 {text, from_sec, to_sec}, 아니면 없음
+             source      사람이 추가한 대사면 "human" (+ added_id, id 는 added-NNN), ASR 대사는 없음
              subtitle    한국어가 아닌 대사의 화면 한국어 자막 {text, score} (subtitles 단계), 없으면 null
              speaker     말한 사람 {id, name, source, score}, 모르면 null.
                          source: human(사람이 정함) > voice(목소리 묶음 이름) > face(화면에 한 명). 다시 정리할 때마다 새로 쓴다
              on_screen   대사가 나오는 동안 화면에 있던 인물 [{id, name}] (얼굴 등장 시각 times 가 있을 때만.
                          얼굴 검사가 sample_fps 간격이라 대사 앞뒤로 검사 간격의 절반씩 넓혀 본다)
              voice_group 목소리 묶음 id (voice 단계), 없으면 null
-장면은 segments 단계의 컷이다. 사람이 고친 컷(cut_fixes, ui 컷 검수 → api 9번 → vlm · highlights 단계 설정)이 있으면
-그것을 적용한 컷이다 (pipeline/game/cut_fixes.py). 고친 컷은 받은 단계가 work/cut_fixes.json 한 곳에 두고(save_cut_fixes),
-vlm · highlights · analyzer.json 이 모두 거기서 읽는다. cuts.json 은 원래 전환 그대로 (컷 검수가 이 번호로 저장).
+장면은 segments 단계의 컷이다. 사람이 고친 컷(review.cut_fixes)이 있으면 그것을 적용한 컷이다 (pipeline/game/cut_fixes.py).
+cuts.json 은 원래 전환 그대로 (컷 검수가 이 번호로 저장).
 장면에 나온 인물은 얼굴이 잡힌 시각(times)으로 정한다 (characters 의 segment_ids 는 원래 구간 번호라서).
 대사는 시작 시각이 든 장면에, 장면 사이(전환 구간)면 바로 앞 장면, 첫 장면 앞이면 첫 장면에 넣는다.
 화면 기준 말한 사람(face): 대사 중 화면에 맞춘 인물이 한 명뿐이고 단역(못 맞춘 얼굴)도 없으면 그 사람,
@@ -44,10 +50,11 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from pipeline import review
 from pipeline.bundle_parts import load as _load, stages_done, stages_failed
 from pipeline.genres import GENRES
 
-SCHEMA_VERSION = "3.5.0"  # analyzer.json 드라마 스키마 (semver, LoL 과 따로 관리)
+SCHEMA_VERSION = "3.6.0"  # analyzer.json 드라마 스키마 (semver, LoL 과 따로 관리)
 SHOW_KEYS = ("tmdb_id", "name", "episode", "episode_title")  # analyzer.json header.show (작품 기본 정보)
 SHOW_FILE_KEYS = ("tmdb_id", "name", "episode", "query", "genres", "overview", "episode_title", "episode_overview")  # show.json
 PART_FILES = ("show", "faces", "cuts", "highlights", "run")  # analyzer.json 옆에 내는 파일 (<이름>.json)
@@ -69,7 +76,10 @@ SEGMENT_TYPES = {
         "description": "대사 한 줄 (받아쓰기)",
         "fields": {
             "from_sec": {"type": "float"}, "to_sec": {"type": "float"},
-            "language": {"type": "string", "description": "ko · ja · en"}, "text": {"type": "string"},
+            "language": {"type": "string", "description": "ko · ja · en"},
+            "text": {"type": "string", "description": "문장 (사람이 고쳤으면 고친 문장)"},
+            "asr": {"type": "object", "description": "사람이 문장·시간을 고쳤을 때 ASR 원래 값 {text, from_sec, to_sec}"},
+            "source": {"type": "string", "description": "사람이 추가한 대사면 human (added_id 같이). ASR 대사는 없음"},
             "raw": {"type": "string", "description": "고유명사 교정 전 원문 (교정했을 때만)"},
             "fixes": {"type": "list[object]", "description": "교정 내역 (교정했을 때만)"},
             "subtitle": {"type": "object", "description": "한국어가 아닌 대사의 화면 한국어 자막 {text, score 0~1} (subtitles 단계). 없으면 null"},
@@ -93,6 +103,18 @@ def cut_id(n: int) -> str:
 
 def line_id(n: int) -> str:
     return f"line-{n:03d}"
+
+
+def added_line_id(n: int) -> str:
+    """사람이 추가한 대사 (api LineAdded 번호)."""
+    return f"added-{n:03d}"
+
+
+def line_text(f: dict) -> str:
+    """LLM 에 보낼 대사 문장: 사람이 고쳤거나 추가한 문장 → (한국어가 아닌 대사면) 화면 한국어 자막 → 받아쓰기."""
+    if f.get("source") == "human" or (f.get("asr") and f["asr"]["text"] != f["text"]):
+        return f["text"]
+    return (f.get("subtitle") or {}).get("text") or f.get("text") or ""
 
 
 def tr_id(n: int) -> str:
@@ -140,26 +162,27 @@ def _meta(work_dir: Path, meta: dict | None) -> dict:
     return {"show": h.get("show") or {}, "cast": h.get("cast") or []}
 
 
-def build(work_dir: Path, meta: dict | None = None, cut_fixes: list[dict] | None = None, voice: bool = True) -> dict:
-    """드라마 단계 결과 → analyzer.json (본문만).
+def build(work_dir: Path, meta: dict | None = None, review: dict | None = None, voice: bool = True) -> dict:
+    """드라마 단계 결과 → 검수를 적용한 analyzer.json (= analyzer_fix.json, 검수가 없으면 원본과 같음). 원본은 build(review=review.EMPTY).
 
     Args:
         work_dir: 회차 작업 디렉터리 (work/ 아래 단계 결과).
         meta: {show, cast}. 안 주면 work/header.json (드라마 header 단계 결과).
-        cut_fixes: 사람이 고친 컷. 안 주면 work/cut_fixes.json (saved_cut_fixes).
+        review: 사람 검수 {cut_fixes, lines, added}. 안 주면 work/review.json (pipeline/review.load).
         voice: False 면 목소리 결과를 섞지 않는다 (voice 단계가 얼굴로만 정한 말한 사람을 볼 때).
     """
-    return _assemble(work_dir, meta, cut_fixes, voice)[0]
+    return _assemble(work_dir, meta, review, voice)[0]
 
 
-def files(work_dir: Path, meta: dict | None = None) -> dict[str, dict]:
-    """결과 폴더에 쓸 파일 전부 {"analyzer.json": …, "show.json": …, "faces.json": …, "cuts.json": …,
-    "highlights.json": …, "run.json": …}."""
-    data, parts = _assemble(work_dir, meta, None, True)
-    return {"analyzer.json": data, **{f"{k}.json": parts[k] for k in PART_FILES}}
+def files(work_dir: Path, meta: dict | None = None) -> dict[str, dict | None]:
+    """결과 폴더에 쓸 파일 전부 {"analyzer.json": 원본, "analyzer_fix.json": 검수 적용(검수가 없어도 늘, 원본과 같은 내용),
+    "show.json": …, "faces.json": …, "cuts.json": …, "highlights.json": …, "run.json": …}. 옆 파일은 원본 기준."""
+    data, parts = _assemble(work_dir, meta, dict(review.EMPTY), True)
+    fix = _assemble(work_dir, meta, review.load(work_dir / "work"), True)[0]  # 늘 만든다 (검수가 없으면 원본과 같은 내용, 12-06)
+    return {"analyzer.json": data, review.FIX_BUNDLE: fix, **{f"{k}.json": parts[k] for k in PART_FILES}}
 
 
-def _assemble(work_dir: Path, meta: dict | None, cut_fixes: list[dict] | None, voice: bool) -> tuple[dict, dict]:
+def _assemble(work_dir: Path, meta: dict | None, rv: dict | None, voice: bool) -> tuple[dict, dict]:
     """(analyzer.json, 옆 파일 {show, faces, cuts, highlights, run})."""
     work = work_dir / "work"
     header_raw = _load_result(work, "header") or {}
@@ -169,12 +192,9 @@ def _assemble(work_dir: Path, meta: dict | None, cut_fixes: list[dict] | None, v
     vlm = _load_result(work, "vlm")  # 일부 묶음이 실패(error)해도 받은 컷 설명은 붙인다
     subs = {s["line_id"]: s for s in (_load(work, "subtitles") or {}).get("lines") or [] if s.get("text")}
     start = pre.get("range_start_sec") or 0.0
-    if cut_fixes is None:
-        cut_fixes = saved_cut_fixes(work)
-    fixed = None
-    if seg and cut_fixes:
-        from pipeline.game import cut_fixes as cf
-        fixed, _ = cf.apply(seg, cut_fixes)
+    if rv is None:
+        rv = review.load(work)
+    fixed, cut_info = review.segments(seg, rv)
     cut_src = fixed or seg  # 장면은 고친 컷, cuts.json 은 원래 전환
     segments = cut_src.get("segments") or []
     end = pre.get("duration_sec") or max((s["end_sec"] for s in segments), default=start)
@@ -210,16 +230,19 @@ def _assemble(work_dir: Path, meta: dict | None, cut_fixes: list[dict] | None, v
             if sid in by_segment:
                 by_segment[sid]["fields"]["characters"].append(char_id(f["tmdb_person_id"]))
 
-    voiced = {x["line_id"]: x for x in ((_load_result(work, "voice") or {}).get("lines") or [])} if voice else {}
-    from pipeline.drama.voice import label_of, saved_labels
-    labels = saved_labels(work) if voice else []
-    for ln in sorted(asr.get("lines", []), key=lambda x: x["start_sec"]):
+    # voice 결과는 대사 id 로 (예전 결과는 정수 번호 → line-NNN)
+    voiced = {x["line_id"] if isinstance(x["line_id"], str) else line_id(x["line_id"]): x
+              for x in ((_load_result(work, "voice") or {}).get("lines") or [])} if voice else {}
+    fixed_lines, removed, line_info = review.lines(sorted(asr.get("lines", []), key=lambda x: x["start_sec"]), rv,
+                                                   added_id=added_line_id)
+    for ln in fixed_lines:
         node = _line(ln, faces, extras, fps)
-        sub = subs.get(ln["id"])  # 한국어가 아닌 대사의 화면 한국어 자막 (subtitles 단계)
+        orig = ln.get("asr") or ln  # 자막은 ASR 시각으로 읽었다
+        sub = subs.get(ln["id"]) if ln.get("source") != "human" else None  # 한국어가 아닌 대사의 화면 한국어 자막 (subtitles 단계)
         # 읽은 시각이 이 대사 안일 때만 (asr 을 다시 돌리면 대사 번호가 새로 매겨져 예전 자막이 다른 대사를 가리킬 수 있다)
-        if sub and sub.get("t") is not None and ln["start_sec"] - 0.05 <= sub["t"] <= ln["end_sec"] + 0.05:
+        if sub and sub.get("t") is not None and orig["start_sec"] - 0.05 <= sub["t"] <= orig["end_sec"] + 0.05:
             node["fields"]["subtitle"] = {"text": sub["text"], "score": sub["score"]}
-        _apply_voice(node["fields"], ln, voiced.get(ln["id"]), label_of({"a": ln["start_sec"], "b": ln["end_sec"]}, labels))
+        _apply_voice(node["fields"], ln, voiced.get(node["id"]), ln.get("human_speaker"))
         _cut_at(cuts, ln["start_sec"])["children"].append(node)
 
     _name_people(cuts, {char_id(c["tmdb_person_id"]): person_name(c) for c in meta.get("cast") or []})
@@ -229,6 +252,11 @@ def _assemble(work_dir: Path, meta: dict | None, cut_fixes: list[dict] | None, v
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "header": {"video": {"id": work_dir.name, "genre": "drama", "range": rng},
                    "show": {k: s.get(k) for k in SHOW_KEYS},
+                   **({"review": {"cut_fixes": cut_info, "lines": line_info,
+                                  "removed_lines": [{"id": line_id(x["id"]), "from_sec": x["start_sec"], "to_sec": x["end_sec"],
+                                                     "language": x.get("language"), "text": x["text"],
+                                                     "merged_into": line_id(x["merged_into"]) if x.get("merged_into") else None}
+                                                    for x in removed]}} if review.has(rv) else {}),
                    "segment_types": SEGMENT_TYPES},
         "segments": cuts,
     }
@@ -300,24 +328,6 @@ def _load_result(work: Path, stage: str) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8")).get("result") if path.exists() else None
 
 
-def save_cut_fixes(work_dir: Path, fixes: list[dict]) -> None:
-    """사람이 고친 컷을 work/cut_fixes.json 에 둔다 (고친 컷을 받은 vlm · highlights 단계가 부른다)."""
-    path = work_dir / "work" / "cut_fixes.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(fixes, ensure_ascii=False), encoding="utf-8")
-
-
-def saved_cut_fixes(work: Path) -> list[dict]:
-    """지금 쓰는 사람이 고친 컷: work/cut_fixes.json. 없으면 예전 결과처럼 work/highlights.json params.cut_fixes, 그것도 없으면 []."""
-    path = work / "cut_fixes.json"
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf-8")) or []
-    old = work / "highlights.json"
-    if not old.exists():
-        return []
-    return (json.loads(old.read_text(encoding="utf-8")).get("params") or {}).get("cut_fixes") or []
-
-
 def _cut_at(cuts: list[dict], t: float) -> dict:
     """시각 t 가 든 장면. 장면 사이면 바로 앞 장면, 첫 장면 앞이면 첫 장면."""
     target = cuts[0]
@@ -346,6 +356,11 @@ def _line(ln: dict, faces: list[dict], extras: list[dict], fps: float) -> dict:
     fields = {"from_sec": ln["start_sec"], "to_sec": ln["end_sec"], "language": ln.get("language"), "text": ln["text"]}
     if ln.get("raw"):
         fields["raw"], fields["fixes"] = ln["raw"], ln.get("fixes", [])
+    if ln.get("asr"):
+        a = ln["asr"]
+        fields["asr"] = {"text": a["text"], "from_sec": a["start_sec"], "to_sec": a["end_sec"]}
+    if ln.get("source") == "human":
+        fields["source"], fields["added_id"] = "human", ln["added_id"]
     a, b = ln["start_sec"] - 0.5 / fps, ln["end_sec"] + 0.5 / fps  # 검사 간격의 절반씩 넓힘 (짧은 대사도 검사 한 번은 들어오게)
     seen = {char_id(f["tmdb_person_id"]): _hits(f, a, b) for f in faces}
     on_screen = [c for c, n in seen.items() if n]
@@ -354,7 +369,7 @@ def _line(ln: dict, faces: list[dict], extras: list[dict], fps: float) -> dict:
         speaker = {"id": on_screen[0], "source": "face",
                    "score": round(min(1.0, seen[on_screen[0]] / max(1, round((b - a) * fps))), 2)}
     fields.update(subtitle=None, speaker=speaker, on_screen=on_screen, voice_group=None)
-    return {"id": line_id(ln["id"]), "type": "line", "fields": fields}
+    return {"id": ln["id"] if isinstance(ln["id"], str) else line_id(ln["id"]), "type": "line", "fields": fields}
 
 
 def _hits(face: dict, a: float, b: float) -> int:

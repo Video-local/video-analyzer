@@ -53,7 +53,7 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(live["fields"]["signals"]["gold_diff"][-1], 500.0)
         self.assertEqual(d["header"]["context"], {"match": {"league": "LCK"}})
         self.assertNotIn("run_log", d)
-        self.assertEqual(d["schema_version"], "2.2.0")
+        self.assertEqual(d["schema_version"], "2.3.0")
         h = d["header"]  # api 가 analyzer.json 만 읽으므로 넣는 것
         self.assertEqual(h["stages"], [{"stage": s, "elapsed_sec": None} for s in ("header", "preprocess", "asr", "timeline", "context")])
         self.assertEqual((h["transitions"], h["screen"], h["shorts"], h["timeline_events"]), ([], {}, {}, []))
@@ -114,11 +114,33 @@ class FailedStageTest(unittest.TestCase):
             stage(Path(work_dir) / "work", name, {"duration_sec": 30})
             return Path(work_dir) / "work" / f"{name}.json"
 
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(st, "run_stage", side_effect=fake):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(st, "run_stage", side_effect=fake), \
+                mock.patch("pipeline.store.enabled", return_value=False):  # 진짜 MinIO 에 올리지 않게
             with self.assertRaises(RuntimeError):
                 st.run_pipeline(Path(tmp) / "g.mp4", out_root=tmp, stages=["preprocess", "segments"])
             d = json.loads((Path(tmp) / "g" / "analyzer.json").read_text())
         self.assertEqual([x["stage"] for x in d["header"]["stages"]], ["preprocess"])
+
+    def test_stage_error_not_hidden_by_publish_error(self):
+        """단계가 실패한 뒤 묶기·올리기가 또 실패해도 작업의 실패 이유는 단계 에러 (코드 리뷰 12-04)."""
+        from unittest import mock
+        from pipeline import stages as st
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(st, "run_stage", side_effect=RuntimeError("TransNetV2 실패")), \
+                mock.patch("pipeline.store.enabled", return_value=True), \
+                mock.patch("pipeline.store.publish", side_effect=ConnectionError("minio 꺼짐")), \
+                self.assertLogs(st.log, "ERROR") as logs:
+            with self.assertRaisesRegex(RuntimeError, "TransNetV2"):
+                st.run_pipeline(Path(tmp) / "g.mp4", out_root=tmp, stages=["preprocess"])
+        self.assertTrue(any("[preprocess] 실패" in m for m in logs.output))  # 이유가 job.log 에 먼저 남음
+        # 단계가 성공했으면 올리기 실패가 작업 실패
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(st, "run_stage", return_value=None), \
+                mock.patch("pipeline.store.enabled", return_value=True), \
+                mock.patch("pipeline.store.publish", side_effect=ConnectionError("minio 꺼짐")):
+            with self.assertRaises(ConnectionError):
+                st.run_pipeline(Path(tmp) / "g.mp4", out_root=tmp, stages=["preprocess"])
 
 
 class GoldTest(unittest.TestCase):

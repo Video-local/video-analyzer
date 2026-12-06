@@ -42,9 +42,9 @@ class DramaBundleTest(unittest.TestCase):
             make(root)
             d = bundle.build(root, META)
             files = bundle.files(root, META)
-        self.assertEqual(d["schema_version"], "3.5.0")
+        self.assertEqual(d["schema_version"], "3.6.0")
         h = d["header"]
-        self.assertEqual(list(h), ["video", "show", "segment_types"])  # 영상 · 작품 기본 정보 · 필드 설명서만
+        self.assertEqual(list(h), ["video", "show", "segment_types"])  # 영상 · 작품 기본 정보 · 필드 설명서만 (검수 집계는 analyzer_fix.json 에만)
         self.assertEqual(h["video"], {"id": "ep1", "genre": "drama", "range": {"from_sec": 0, "to_sec": 30}})
         self.assertEqual(h["show"], {"tmdb_id": 9, "name": "작품", "episode": 1, "episode_title": None})
         self.assertEqual(set(h["segment_types"]), {"cut", "line"})
@@ -62,7 +62,9 @@ class DramaBundleTest(unittest.TestCase):
         self.assertEqual(ln["fields"], {"from_sec": 19.7, "to_sec": 21, "language": "ja", "text": "こんにちは",
                                         "subtitle": None, "speaker": None, "on_screen": [], "voice_group": None})
         # 옆 파일: 출연진 · 얼굴 · 원래 전환 · 추천 장면 · 단계 상태
-        self.assertEqual(set(files), {"analyzer.json", "show.json", "faces.json", "cuts.json", "highlights.json", "run.json"})
+        self.assertEqual(set(files), {"analyzer.json", "analyzer_fix.json", "show.json", "faces.json", "cuts.json", "highlights.json", "run.json"})
+        fix = files["analyzer_fix.json"]  # 검수가 없어도 적용본은 늘 만든다 (원본과 같은 내용, 12-06)
+        self.assertEqual({k: v for k, v in fix.items() if k != "created_at"}, {k: v for k, v in files["analyzer.json"].items() if k != "created_at"})
         self.assertEqual(files["show.json"]["cast"], [{"tmdb_person_id": 10, "actor": "배우1", "role": "주인공", "order": 0, "photo_url": "x"}])
         self.assertEqual(files["faces.json"]["faces"], [{"id": "char-10", "tmdb_person_id": 10, "score": 0.6, "scene_count": 2,
                                                          "thumb_url": "data:x", "samples": []}])  # 못 맞춘 F1 은 빠짐
@@ -72,7 +74,7 @@ class DramaBundleTest(unittest.TestCase):
                                                        for s in ("preprocess", "segments", "asr", "characters")])
 
     def test_cut_fixes(self):
-        """사람이 고친 컷: 장면은 고친 컷으로, cuts.json 은 원래 전환, 인물은 얼굴 시각으로. 지난 highlights 설정도 읽는다."""
+        """사람이 고친 컷: 장면은 고친 컷으로, cuts.json 은 원래 전환, 인물은 얼굴 시각으로. review.json 이 없는 예전 결과는 지난 highlights 설정도 읽는다."""
         fixes = [{"transition_id": 1, "orig_start_sec": 10.0, "orig_kind": "cut", "removed": True},
                  {"transition_id": None, "start_sec": 25.0, "end_sec": 25.0, "kind": "cut"}]
         with tempfile.TemporaryDirectory() as tmp:
@@ -88,11 +90,11 @@ class DramaBundleTest(unittest.TestCase):
             chars = json.loads((work / "characters.json").read_text(encoding="utf-8"))
             chars["result"]["faces"][1]["times"] = [5.0, 27.0]
             (work / "characters.json").write_text(json.dumps(chars), encoding="utf-8")
-            d = bundle.build(root, META, cut_fixes=fixes)
+            d = bundle.build(root, META, review={"cut_fixes": fixes})
             (work / "highlights.json").write_text(json.dumps({"stage": "highlights", "params": {"cut_fixes": fixes},
                                                               "result": {"candidates": [], "error": "LLM 없음"}}), encoding="utf-8")
-            again = bundle.build(root, META)  # 설정을 안 주면 지난 highlights 의 cut_fixes
-            plain = bundle.build(root, META, cut_fixes=[])
+            again = bundle.build(root, META)  # review.json 이 없는 예전 결과는 지난 highlights 설정의 cut_fixes
+            plain = bundle.build(root, META, review={"cut_fixes": []})
             original = bundle.files(root, META)["cuts.json"]["transitions"]
         cuts = d["segments"]
         self.assertEqual([(c["fields"]["from_sec"], c["fields"]["to_sec"]) for c in cuts], [(0, 19.5), (20.0, 25.0), (25.0, 30)])

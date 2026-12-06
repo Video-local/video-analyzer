@@ -22,6 +22,27 @@ class RenderRulesTest(unittest.TestCase):
         self.assertEqual(len(_check_segments([{"start_sec": i * 10, "end_sec": i * 10 + 9} for i in range(20)])), 20)  # 제한 없음
 
 
+class FromDiskTest(unittest.TestCase):
+    def test_storage_error_is_failed_not_500(self):
+        """이미 렌더한 파일을 저장소에 다시 올리다 MinIO 가 끊기면 500 대신 실패 상태 (코드 리뷰 12-04)."""
+        import json
+        import tempfile
+
+        from api.shorts.schemas import ShortCreate
+
+        spec = ShortCreate(key="abc12345", video="game.mp4", segments=[{"start_sec": 10, "end_sec": 20}], title="T1")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "abc12345.mp4"
+            out.write_bytes(b"mp4")
+            out.with_suffix(".json").write_text(json.dumps({"duration_sec": 1}))
+            with mock.patch.object(views, "_out_path", return_value=out), \
+                    mock.patch.object(views, "_publish", side_effect=ConnectionError("minio 꺼짐")), \
+                    self.assertLogs(views.log, "ERROR"):
+                short = views._from_disk(spec)
+        self.assertEqual(short.status, "failed")
+        self.assertIn("MinIO", short.error)
+
+
 class ShortsApiTest(unittest.TestCase):
     def setUp(self):
         views.SHORTS.clear()

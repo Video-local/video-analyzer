@@ -20,6 +20,6 @@ jobs:
       - name: 문법 확인
         run: python -m compileall -q api app pipeline
       - name: 서버 의존성 + 테스트용 라이브러리 설치 (requirements.txt 의 고정 버전)
-        run: pip install $(grep -E '^(fastapi|pydantic|httpx|numpy|pillow|opencv-python|scipy)==' requirements.txt)
+        run: pip install $(grep -E '^(fastapi|pydantic|httpx|numpy|pillow|opencv-python|scipy|boto3)==' requirements.txt)
       - name: 테스트
         run: python -m unittest discover -s tests -v

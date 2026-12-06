@@ -1,8 +1,9 @@
-"""사람이 고친 장면 전환(컷)을 segments 결과에 적용한다 (context 단계가 쓴다, 영상은 읽지 않는다).
+"""사람이 고친 장면 전환(컷)을 segments 결과에 적용한다 (pipeline/review.segments 가 부른다, 영상은 읽지 않는다).
 
-ui 컷 탭에서 고친 내용은 api 에 저장되고(19~22번), api 가 9번으로 context 를 다시 돌릴 때 설정 cut_fixes 로 넘긴다.
-원본 work/segments.json 은 그대로 둔다 (컷 탭은 원본 전환을 보고 검수하므로). 고친 전환으로 구간을 다시 나눈 것은
-context 의 segments 에만 들어가고, shorts 는 context 구간으로 장면을 묶으므로 숏폼에 그대로 반영된다.
+ui 컷 탭에서 고친 내용은 api 에 저장되고(19~22번), api 가 분석을 돌릴 때마다 검수 전체 review.cut_fixes 로 넘긴다
+(work/review.json, 12-06). 원본 work/segments.json · context.json 은 그대로 둔다 (컷 탭은 원본 전환을 보고 검수하므로).
+고친 전환으로 구간을 다시 나눈 것은 LoL context_fix.json · 드라마 analyzer_fix.json 컷에 들어가고, shorts · highlights 는
+그것을 읽으므로 숏폼에 그대로 반영된다.
 
 cut_fixes 한 줄:
   {"transition_id": 5, "orig_start_sec": 120.0, "orig_kind": "cut", "start_sec": 120.4, "end_sec": 120.4, "kind": "cut"}  시각·종류 고침

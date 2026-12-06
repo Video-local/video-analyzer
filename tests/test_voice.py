@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from pipeline import review
 from pipeline.drama import bundle, voice
 from tests.test_drama_bundle import META, stage
 
@@ -42,12 +43,12 @@ class VoiceTest(unittest.TestCase):
             stage(root / "work", "header", meta)
             out = json.loads(voice.run(Path("v.mp4"), root, {"threshold": 0.5}, embedder=emb).read_text())["result"]
             d = bundle.build(root)
-            # 사람이 스즈키 대사 하나에 이름을 정하면 그 묶음 전체에 붙는다 (지문은 다시 뽑지 않음)
-            again = json.loads(voice.run(Path("v.mp4"), root, {"threshold": 0.5,
-                                         "labels": [{"start_sec": 8, "end_sec": 10, "speaker": "char-3"}]},
+            # 사람이 스즈키 대사 하나에 이름을 정하면(대사 검수 → work/review.json) 그 묶음 전체에 붙는다 (지문은 다시 뽑지 않음)
+            review.save(root, {"lines": [{"line_id": 5, "asr_text": "대사5", "speaker": "char-3"}]})
+            again = json.loads(voice.run(Path("v.mp4"), root, {"threshold": 0.5},
                                          embedder=lambda a, b: (_ for _ in ()).throw(AssertionError("다시 뽑음"))).read_text())["result"]
             d2 = bundle.build(root)
-        by = {x["line_id"]: x for x in out["lines"]}
+        by = {bundle.num(x["line_id"]): x for x in out["lines"]}  # line_id 는 analyzer.json 대사 id (line-001)
         self.assertEqual(len(out["groups"]), 3)                                    # 세 목소리
         self.assertEqual(by[1]["speaker"], "char-1")                               # 가경: 얼굴 2표 → 이름
         self.assertIsNone(by[2]["speaker"])                                        # 사토: 얼굴 1표뿐 → 모름 (2표 이상만)
@@ -58,7 +59,7 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual(lines_d[1]["speaker"]["source"], "face")                  # 묶음 이름이 없으면 얼굴 방식 그대로
         self.assertEqual(lines_d[0]["voice_group"], f"voice-{by[1]['group']:02d}")  # 목소리 묶음 id
         self.assertNotIn("voice", d["header"])                                     # 묶음 요약은 analyzer.json 에 없음 (대사의 voice_group)
-        by2 = {x["line_id"]: x for x in again["lines"]}
+        by2 = {bundle.num(x["line_id"]): x for x in again["lines"]}
         self.assertEqual((by2[9]["speaker"], by2[9]["source"]), ("char-3", "human"))  # 같은 묶음의 다른 줄도 (스즈키 9번)
         lines_d2 = [ln["fields"] for c in d2["segments"] for ln in c["children"]]
         self.assertEqual((lines_d2[4]["speaker"]["id"], lines_d2[4]["speaker"]["source"]), ("char-3", "human"))

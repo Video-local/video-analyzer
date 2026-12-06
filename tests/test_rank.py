@@ -131,26 +131,3 @@ class RankTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class QueryTest(unittest.TestCase):
-    PLAYERS = {"blue_bot": "GEN Ruler (루시안)", "red_jungle": "HLE Kanavi (나피리)"}
-
-    def test_parse_cleans_values(self):
-        from pipeline.shorts import query
-        fake = FakeClient({"killer": "blue_bot", "type": "kill", "team": "", "tag": "pentakill",
-                           "title": "룰러 킬 모음", "note": ""})
-        res = query.parse("룰러 킬 모음", self.PLAYERS, client=fake)
-        self.assertEqual(res, {"filter": {"killer": "blue_bot", "type": "kill"}, "title": "룰러 킬 모음",
-                               "note": None, "error": None})
-        bad = query.clean({"killer": "blue_top", "type": "death", "title": "아주아주아주 긴 제목입니다"}, self.PLAYERS)
-        self.assertEqual((bad["filter"], bad["title"]), ({}, None))  # 목록에 없는 슬롯·종류, 10자 넘는 제목
-
-    def test_endpoint(self):
-        from unittest import mock
-        from fastapi.testclient import TestClient
-        from app.main import app
-        with mock.patch("pipeline.shorts.query.parse", return_value={"filter": {"killer": "blue_bot"}, "title": "룰러 킬",
-                                                                      "note": None, "error": None}):
-            res = TestClient(app).post("/shorts/query", json={"text": "룰러 킬", "players": self.PLAYERS})
-        self.assertEqual((res.status_code, res.json()["filter"]), (200, {"killer": "blue_bot"}))

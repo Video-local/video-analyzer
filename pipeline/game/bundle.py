@@ -1,8 +1,13 @@
 """analyzer.json: 단계 결과를 시간순 트리 하나로 묶는다 (sevenmin_master 의 mastering_data.json 방식).
 
 run_pipeline 이 끝날 때마다 <outputs>/<영상>/analyzer.json 을 다시 만든다. 단계 파일(work/*.json)은 그대로 둔다.
+analyzer.json 은 분석 원본 그대로다 (context.json 컷 구간, ASR 대사). 사람 검수(pipeline/review.py, work/review.json)가 있으면
+그것을 적용한 같은 모양을 analyzer_fix.json 에 따로 쓴다 (12-06, 2.3.0): 컷은 고친 컷으로 나눈 context_fix.json 구간,
+대사는 고친 문장 · 시간, 지운(합친) 대사는 빼고 사람이 추가한 대사(id = -added_id, source human)는 넣는다.
+shorts 는 build() 로 고친 것을 그때 만들어 읽고, scene_index · api 는 analyzer_fix.json(없으면 analyzer.json)을 읽는다.
+header.review (analyzer_fix.json 에만): {lines: {fixed, removed, added, stale}, removed_lines: [지운 대사 ASR 그대로 {id, from_sec, to_sec, language, text, merged_into}]}
 
-    {schema_version: "2.2.0",
+    {schema_version: "2.3.0",
      header:   {video_id, genre, range, context(header 단계 결과), game, players, clock, segment_types},
      segments: [phase{fields, children: [cut{fields}]}]  시간순. 그 시간의 데이터는 전부 cut 안에 있다}
 header 에 api 가 쓰는 것 (api 는 analyzer.json 만 읽는다, 2.1.0):
@@ -18,7 +23,7 @@ header.sync: 시계 동기화 검증 (timeline.sync: op.gg 킬 ↔ 화면 팀 �
 cut.fields: from_sec · to_sec · kind · transition_in · game_time
     events     경기 이벤트 (timeline → context. op.gg 기록이 있으면 킬·오브젝트는 op.gg, 타워는 화면).
                선수 이름·챔피언, op.gg 위치가 있으면 맵 구역(area)
-    lines      해설 대사 (교정 원문 raw · 내역 fixes)
+    lines      해설 대사 (교정 원문 raw · 내역 fixes, 사람이 고쳤으면 ASR 원래 값 asr {text, from_sec, to_sec})
     signals    장면 길이만큼의 초 단위 소리 크기·골드 차이·컷 빈도 + 요약
     state      장면 끝 경기 상태 {kills: 이벤트 누적 팀 킬, gold_diff: 화면 값 (없으면 op.gg 1분 골드 보간), gold_source}
 op.gg 기록 원본은 넣지 않는다 (work/opgg_timeline.json). context 가 없으면 컷은 segments 단계 구간.
@@ -31,11 +36,12 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from pipeline import review as review_mod
 from pipeline.bundle_parts import load as _load, stages_done, stages_failed, transitions
 from pipeline.game.context import video_to_game
 from pipeline.genres import GENRES
 
-SCHEMA_VERSION = "2.2.0"  # analyzer.json LoL 스키마 (semver, 드라마와 따로 관리)
+SCHEMA_VERSION = "2.3.0"  # analyzer.json LoL 스키마 (semver, 드라마와 따로 관리)
 
 SEGMENT_TYPES = {
     "phase": {
@@ -52,7 +58,8 @@ SEGMENT_TYPES = {
             "transition_in": {"type": "string", "description": "이 장면으로 들어온 전환 cut · dissolve · wipe"},
             "game_time": {"type": "list[string]", "description": "live 면 장면 안에서 읽은 경기 시간 [처음, 끝]"},
             "events": {"type": "list[object]", "description": "킬·오브젝트·타워 (context.events, op.gg 기록 + 화면 타워), 앞뒤 해설 대사(lines)·맵 구역(area) 포함"},
-            "lines": {"type": "list[object]", "description": "해설 대사 {id, from_sec, to_sec, text, language, raw?, fixes?}"},
+            "lines": {"type": "list[object]", "description": "해설 대사 {id, from_sec, to_sec, text, language, raw?, fixes?, asr?, source?}. "
+                                                         "사람이 고친 문장·시간(ASR 원래 값 asr), 사람이 추가한 대사는 source human · id 음수(-added_id)"},
             "state": {"type": "object", "description": "장면 끝 경기 상태 {kills: {blue, red} 이벤트 누적, gold_diff 블루 기준 (화면 값, 없으면 op.gg 1분 보간), gold_source screen · opgg}"},
             "signals": {"type": "object", "description": "장면 길이만큼 step_sec 간격 loudness(소리 크기 0~1)·gold_diff·cut_rate (첫 값 시각 start_sec) + loudness_max·loudness_mean"},
 
@@ -62,19 +69,26 @@ SEGMENT_TYPES = {
 }
 
 
-def build(work_dir: Path) -> dict:
+def build(work_dir: Path, review: dict | None = None) -> dict:
+    """LoL 단계 결과 → 검수를 적용한 analyzer.json (= analyzer_fix.json, 검수가 없으면 원본과 같음).
+    review 를 안 주면 work/review.json. 원본은 build(work_dir, review=EMPTY)."""
     work = work_dir / "work"
-    header, pre, ctx = _load(work, "header"), _load(work, "preprocess") or {}, _load(work, "context") or {}
+    rv = review if review is not None else review_mod.load(work)
+    fix = review_mod.has(rv)
+    ctx = (_load(work, "context_fix") if fix and rv.get("cut_fixes") else None) or _load(work, "context") or {}
+    header, pre = _load(work, "header"), _load(work, "preprocess") or {}
     asr, ref, tl = _load(work, "asr") or {}, _load(work, "opgg_timeline"), _load(work, "timeline") or {}
     start = pre.get("range_start_sec") or 0.0
     end = pre.get("duration_sec") or max((s["end_sec"] for s in ctx.get("segments", [])), default=start)
     players, clock, signals = ctx.get("players", {}), ctx.get("clock", []), ctx.get("signals", {})
 
     seg, roi, shorts = _load(work, "segments") or {}, _load(work, "roi_ocr"), _load(work, "shorts")
-    cuts = [dict(s) for s in ctx.get("segments", [])] or _seg_cuts(seg) or [
+    cuts = [dict(s) for s in ctx.get("segments", [])] or _seg_cuts(review_mod.segments(seg, rv)[0] or seg) or [
         {"id": 1, "start_sec": start, "end_sec": end, "kind": None, "transition_in": None, "game_time": None}]
     nodes = [_cut(c) for c in cuts]
-    lines = {ln["id"]: _line(ln) for ln in asr.get("lines", [])}
+    fixed_lines, removed, line_info = review_mod.lines(sorted(asr.get("lines", []), key=lambda x: x["start_sec"]), rv,
+                                                   added_id=lambda n: -n)  # LLM 이 대사 번호를 정수로 답한다
+    lines = {ln["id"]: _line(ln) for ln in fixed_lines}
     events = [_event(e, players, lines) for e in ctx.get("events", [])]
     _attach(nodes, events, "events", lambda e: e["t"])
     _attach(nodes, list(lines.values()), "lines", lambda ln: ln["from_sec"])
@@ -92,16 +106,15 @@ def build(work_dir: Path) -> dict:
                    "transitions": transitions(seg),
                    "screen": {k: roi.get(k) for k in ("layout", "sample_fps", "runs")} if roi else {},
                    "shorts": {k: shorts.get(k) or [] for k in ("clips", "candidates")} if shorts else {},
-                   "timeline_events": tl.get("events") or [], "segment_types": SEGMENT_TYPES},
+                   "timeline_events": tl.get("events") or [],
+                   **({"review": {"lines": line_info,
+                                  "removed_lines": [{"id": x["id"], "from_sec": x["start_sec"], "to_sec": x["end_sec"],
+                                                     "language": x.get("language"), "text": x["text"], "merged_into": x.get("merged_into")}
+                                                    for x in removed]}} if fix else {}),
+                   "segment_types": SEGMENT_TYPES},
         "segments": _phases(nodes, ctx.get("game") or {}),
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
-
-
-def write(work_dir: Path) -> Path:
-    out = work_dir / "analyzer.json"
-    out.write_text(json.dumps(build(work_dir), ensure_ascii=False, indent=1), encoding="utf-8")
-    return out
 
 
 def _cut(c: dict) -> dict:
@@ -126,6 +139,11 @@ def _line(ln: dict) -> dict:
            "language": ln.get("language")}
     if ln.get("raw"):
         out["raw"], out["fixes"] = ln["raw"], ln.get("fixes", [])
+    if ln.get("asr"):
+        a = ln["asr"]
+        out["asr"] = {"text": a["text"], "from_sec": a["start_sec"], "to_sec": a["end_sec"]}
+    if ln.get("source") == "human":
+        out["source"], out["added_id"] = "human", ln["added_id"]
     return out
 
 

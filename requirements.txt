@@ -5,6 +5,8 @@ fastapi==0.162.2
 uvicorn[standard]==0.54.0
 pydantic==2.14.3
 httpx==0.28.1
+# 결과 저장: MinIO(S3 호환)에 분석 결과·숏폼을 올린다 (api 와 같은 버전)
+boto3==1.43.120
 
 # segments: TransNetV2 (전환 검출)
 torch==2.11.0+cpu

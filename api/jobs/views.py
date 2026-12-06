@@ -37,6 +37,7 @@ class Job:
     proc: subprocess.Popen
     log_path: Path
     started: float = field(default_factory=time.monotonic)
+    created_at: float = field(default_factory=time.time)  # 이번 작업이 올린 manifest 인지 보려고 (파일 수정 시각과 비교)
     ended: float | None = None
     cancelled: bool = False
     log_pos: int = 0                  # 로그에서 여기까지 읽었다
@@ -73,11 +74,18 @@ def create_job(body: JobCreate):
             raise HTTPException(404, str(e)) from e
         if any(j.proc.poll() is None for j in JOBS.values()):
             raise HTTPException(409, "다른 분석이 진행 중입니다")
+        from api.bundles import views as bundles
+
+        if any(bundles.same_video(w, video.stem) for w in bundles.BUSY):  # 같은 폴더에 동시에 쓰지 않게 (몇 초면 끝남)
+            raise HTTPException(409, "이 영상의 검수 적용본을 만드는 중입니다. 잠시 뒤 다시 시도하세요")
 
         log_path = OUTPUTS / video.stem / "work" / "job.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        # context(사람 검수 전체 review 포함)는 파일로 넘긴다: 명령 인자 하나는 128KB 까지라 검수가 많은 회차는 시작을 못 함
+        ctx_path = log_path.parent / "job_context.json"
+        ctx_path.write_text(body.context.model_dump_json(), encoding="utf-8")
         cmd = [sys.executable, "-m", "pipeline", str(video), "--work-dir", str(OUTPUTS), "--only", ",".join(body.stages),
-               "--genre", body.genre, "--context", body.context.model_dump_json()]
+               "--genre", body.genre, "--context", f"@{ctx_path}"]
         for stage, values in body.params.items():
             for key, value in values.items():
                 cmd += ["--set", f"{stage}.{key}={json.dumps(value, ensure_ascii=False)}"]
@@ -151,6 +159,18 @@ def _log_tail(job: Job, lines: int = 5) -> str:
     return "\n".join(text.strip().splitlines()[-lines:])
 
 
+def _exit_reason(job: Job, code: int) -> str:
+    """실패 이유. 신호로 죽었으면(로그를 남길 틈이 없음) 그 사실을, 아니면 로그 끝의 에러.
+    SIGKILL 은 대개 메모리 부족(도커 OOM killer)이다 (12-04: 로컬 메모리 한계, 알림으로 알린다)."""
+    stage = f" ({job.current_stage} 단계)" if job.current_stage else ""
+    if code < 0:
+        sig = -code
+        if sig == signal.SIGKILL:
+            return f"메모리 부족으로 강제 종료된 것 같습니다{stage}. 도커 메모리를 늘리거나 구간을 나눠 돌리세요 (SIGKILL)"
+        return f"신호 {signal.Signals(sig).name} 로 종료{stage}"
+    return _log_tail(job) or f"종료 코드 {code}{stage}"
+
+
 def _state(job: Job) -> JobState:
     """작업 상태. _lock 안에서 부른다."""
     code = job.proc.poll()
@@ -159,7 +179,8 @@ def _state(job: Job) -> JobState:
         if code is not None:
             job.ended = time.monotonic()
             if code != 0 and not job.cancelled:
-                job.error = _log_tail(job) or f"종료 코드 {code}"
+                job.error = _exit_reason(job, code)
+                log.error("분석 작업 실패 %s (%s): %s", job.spec.job_id, Path(job.spec.video).stem, job.error)
     if code is None:
         status = "running"
     elif job.cancelled:
@@ -168,6 +189,10 @@ def _state(job: Job) -> JobState:
         status = "succeeded"
     else:
         status = "failed"
-    return JobState(job_id=job.spec.job_id, video=job.spec.video, genre=job.spec.genre, work_name=Path(job.spec.video).stem,
+    manifest = job.log_path.parent.parent / "manifest.json"  # pipeline/store.publish 가 남김
+    bundle_key = None
+    if code is not None and manifest.exists() and manifest.stat().st_mtime >= job.created_at:
+        bundle_key = json.loads(manifest.read_text(encoding="utf-8")).get("bundle_key")  # 이번 작업 실행 폴더의 analyzer.json
+    return JobState(job_id=job.spec.job_id, bundle_key=bundle_key, video=job.spec.video, genre=job.spec.genre, work_name=Path(job.spec.video).stem,
                     stages=job.spec.stages, status=status, current_stage=job.current_stage,
                     elapsed_sec=round((job.ended or time.monotonic()) - job.started, 1), error=job.error)

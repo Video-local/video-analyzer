@@ -2,7 +2,20 @@
 
 LoL 중계와 드라마에서 볼 장면을 골라 숏폼을 만드는 프로젝트의 **분석 파이프라인**. 장르에 맞게 영상을 읽어 추천 장면을 고르고, 고른 장면을 세로 숏폼으로 렌더한다. video-api 가 HTTP(:8001)로 부른다.
 
-**하지 않는 일**: 결과 저장·검수·화면은 video-api / video-ui. 이 레포는 결과를 `outputs/<영상>/` 파일로만 남긴다.
+**하는 일은 분석하고 결과를 MinIO 에 저장하는 것까지** (12-04). video-api 가 분석을 시키고, 결과는 MinIO 에서 읽는다.
+**하지 않는 일**: 결과를 내주기 · 검수 · 검색 · 화면 (video-api / video-ui). `outputs/<영상>/` 는 작업 공간(다시 돌릴 때 읽음).
+
+### MinIO 버킷 (`vod`, `pipeline/store.py`)
+```
+raw/<영상>/manifest.json         가장 최근 실행 · 실행 목록(runs, 시간순). api 는 이것으로 위치를 찾는다
+raw/<영상>/<실행>/                실행 하나(4자리 해시)의 중간 결과 (work/*.json, job.log, show·faces·cuts·highlights·run.json, scene_index.json, faces/F1/12.3.jpg)
+lol/<리그>/<경기>/<세트>/<영상>/<실행>/analyzer.json  예) lol/lck/2026-grand-final-gen-vs-hle/set1/lck_final_1080/665f/analyzer.json
+drama/<작품>/<회차>/<영상>/<실행>/analyzer.json      예) drama/100일의-거짓말/ep01/100days_lie_ep1_1080/4f9b/analyzer.json
+  다시 분석하면 새 실행 폴더에 쓴다 (아무것도 덮어쓰지 않음, 한 실행의 파일은 한 폴더에만). api 는 가장 최근 실행을 읽는다
+shorts/<key>.mp4       숏폼
+config/genres.json     장르 정의 (pipeline/genres.py export)
+```
+원본 mp4 는 호스트 영상 폴더에 그대로 둔다.
 
 ## 세 레포
 | 레포 | 역할 | 포트 |
@@ -18,7 +31,7 @@ ui → api → analyzer 순서로만 부른다. 같이 띄우는 compose 는 vid
 - 단계별 상세 동작·파라미터·작업 규칙: [`CLAUDE.md`](CLAUDE.md)
 
 ## 단계 (`pipeline/stages.py`, 결과는 `outputs/<영상>/work/<단계>.json`)
-장르마다 돌리는 단계는 `pipeline/genres.py`에 정의한다.
+장르 정의는 `pipeline/genres.py` 한 곳: 단계, 단계 이름, 영상 올리기 칸, 상세 탭, 숏폼 화면, 저장 위치, 장면 검색 값 목록. api·ui 는 `config/genres.json` 을 그대로 쓴다.
 
 ### LoL 중계
 | 단계 | 내용 |
@@ -52,10 +65,10 @@ ui → api → analyzer 순서로만 부른다. 같이 띄우는 compose 는 vid
 ## HTTP (:8001, `api/`)
 | 경로 | 내용 |
 |---|---|
-| `GET /videos`, `GET /videos/{name}/file` | 원본 영상 목록 · 파일(Range, 브라우저 재생용) |
 | `POST /jobs`, `GET /jobs/{id}`, `POST /jobs/{id}/cancel` | 파이프라인 실행 (한 번에 하나, `params`로 단계 설정 덮어쓰기) |
-| `POST /shorts`, `GET /shorts/{key}` | 숏폼 렌더 접수(줄 세움) · 상태 |
-| `POST /shorts/query` | 모음 요청 글 → 조건 (LLM) |
+| `POST /shorts`, `GET /shorts/{key}` | 숏폼 렌더 접수(줄 세움) · 상태 (끝나면 MinIO `shorts/<key>.mp4`) |
+
+결과를 내주는 엔드포인트는 없다. 원본 영상 목록·재생은 api, 장면 검색도 api (12-04).
 
 작업 기록은 메모리에만 있어 서버를 다시 띄우면 사라진다 (결과 파일은 남음).
 

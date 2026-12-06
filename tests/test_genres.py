@@ -26,14 +26,15 @@ class GenresTest(unittest.TestCase):
             genres.check("variety", ["asr"])  # 예능은 뺐다
 
     def test_context_to_stage_params(self):
-        lol = genres.stage_params("lol", {"match": 1, "set": 2, "terms_extra": [{"text": "룰러"}], "cut_fixes": []},
+        lol = genres.stage_params("lol", {"match": 1, "set": 2, "terms_extra": [{"text": "룰러"}]},
                                   {"asr": {"model": "medium"}})
         self.assertEqual(lol, {"header": {"match": 1, "set": 2}, "asr": {"terms_extra": [{"text": "룰러"}], "model": "medium"}})
         drama = genres.stage_params("drama", {"tmdb_query": "작품", "episode": 3}, None)
         self.assertEqual(drama, {"segments": {"layout": None}, "header": {"tmdb_query": "작품", "episode": 3}})
         self.assertEqual(genres.module_of("drama", "header"), "pipeline.drama.header")
-        fixes = [{"transition_id": 1, "orig_start_sec": 1.0, "orig_kind": "cut", "removed": True}]
-        self.assertEqual(genres.stage_params("drama", {"cut_fixes": fixes}, None)["highlights"], {"cut_fixes": fixes})
+        review = {"cut_fixes": [{"transition_id": 1, "orig_start_sec": 1.0, "orig_kind": "cut", "removed": True}]}
+        self.assertEqual(genres.stage_params("drama", {"review": review}, None),
+                         {"segments": {"layout": None}, "header": {"tmdb_query": None, "episode": None}})  # 검수는 단계 설정이 아님
         self.assertIsNone(genres.module_of("lol", "header"))
 
 

@@ -115,7 +115,8 @@ def run_pipeline(
             전체 결과를 덮지 않는다. 결과 시각은 원본 영상 기준 그대로다.
         genre: 장르 (pipeline/genres.py). 주면 context 와 함께 work/job.json 에 두고, 안 주면 저장해 둔 것을 쓴다
             (CLI 로 단계 하나만 다시 돌릴 때). 둘 다 없으면 lol.
-        context: 장르별 요청 정보 (lol: match·set·terms_extra·cut_fixes, drama: tmdb_query·episode·cut_fixes). 단계 설정으로 옮긴다.
+        context: 장르별 요청 정보 (lol: match·set·terms_extra, drama: tmdb_query·episode) + 두 장르 공통 review(사람 검수 전체).
+            review 는 단계 설정이 아니라 work/review.json 한 곳에 두고 analyzer.json 을 만들 때 적용한다 (pipeline/review.py).
 
     Returns:
         {단계 이름: 결과 파일 경로}. 건너뛴 단계는 None.
@@ -149,6 +150,7 @@ def run_pipeline(
     work_dir = Path(out_root) / (Path(video).stem + suffix)
     saved_genre = _job(work_dir, None, None)[0] if (work_dir / "work" / "job.json").exists() else None
     genre, context = _job(work_dir, genre, context)
+    review_in = context.pop("review", None) if context else None  # job.json 에는 안 둔다 (work/review.json 한 곳)
     if stages is None:  # 구간으로 고르면 그 장르 단계만
         selected = [s for s in selected if s in genres.GENRES[genre]["stages"]]
     genres.check(genre, selected)
@@ -157,8 +159,15 @@ def run_pipeline(
         (work_dir / "work" / "header.json").unlink(missing_ok=True)
         log.info("장르가 %s → %s 로 바뀌어 예전 header.json 을 지움", saved_genre, genre)
     _save_job(work_dir, genre, context)
+    from pipeline import review
+
+    if review_in is not None:
+        review.save(work_dir, review_in)
+    elif review.migrate(work_dir):  # CLI 로 예전 결과를 다시 돌림: 예전 단계 설정의 검수를 review.json 으로
+        log.info("예전 검수(고친 컷 · 말한 사람 이름표)를 work/review.json 으로 옮김")
     params = genres.stage_params(genre, context, params)
     results: dict[str, Path | None] = {}
+    failed, name = False, None
     try:
         for name in selected:
             if name not in IMPLEMENTED:
@@ -175,8 +184,24 @@ def run_pipeline(
             peak_mb = _peak_rss_mb()
             log.info("[%s] 완료 %.1f초, 최대 메모리 %.0fMB → %s", name, elapsed, peak_mb, results[name])
             _append_run_log(work_dir, name, elapsed, peak_mb)
-    finally:  # 중간 단계가 실패해도 앞에서 끝난 단계는 analyzer.json 에 넣는다 (api 는 analyzer.json 만 읽음)
-        log.info("단계 결과 묶음 (시간순 트리) → %s", write_bundle(work_dir, genre))
+    except BaseException:
+        failed = True
+        log.exception("[%s] 실패", name)  # 실패 이유를 job.log 에 먼저 남긴다 (아래 묶기·올리기가 또 실패해도 가려지지 않게)
+        raise
+    finally:  # 중간 단계가 실패해도 앞에서 끝난 단계는 analyzer.json 에 넣고 MinIO 에 올린다 (api 는 MinIO 에서 읽음)
+        try:
+            log.info("단계 결과 묶음 (시간순 트리) → %s", write_bundle(work_dir, genre))
+            from pipeline import store
+
+            if store.enabled():
+                store.publish(work_dir, genre)  # 못 올리면 작업이 실패로 끝난다 (api 가 읽을 결과가 없으므로)
+            else:
+                log.warning("S3_ENDPOINT_URL 이 없어 MinIO 에 올리지 않음 (로컬 outputs 에만)")
+        except Exception:
+            if not failed:
+                raise
+            # 단계가 이미 실패했으면 그 이유가 작업의 실패 이유다. 묶기·올리기 실패는 기록만 (12-04 코드 리뷰)
+            log.exception("단계 실패 뒤 결과 묶기·올리기도 실패")
     return results
 
 
@@ -188,7 +213,7 @@ def _job(work_dir: Path, genre: str | None, context: dict | None) -> tuple[str, 
     genre = genre or saved.get("genre") or genres.DEFAULT_GENRE
     if context is None:
         context = saved.get("context") or {} if saved.get("genre") == genre else {}
-    return genre, context
+    return genre, dict(context)
 
 
 def _save_job(work_dir: Path, genre: str, context: dict) -> None:
@@ -198,22 +223,38 @@ def _save_job(work_dir: Path, genre: str, context: dict) -> None:
 
 
 def write_bundle(work_dir: Path, genre: str | None = None) -> Path:
-    """analyzer.json 을 다시 만든다. 장르에 따라 LoL(pipeline/game/bundle) · 드라마(pipeline/drama/bundle: 옆 파일도 같이, 작품은 work/header.json).
+    """analyzer.json(분석 원본)과 사람 검수(work/review.json)를 적용한 analyzer_fix.json 을 다시 만든다.
+    analyzer_fix.json 은 늘 만든다 (검수가 없으면 원본과 같은 내용, 12-06: api 는 analyzer_fix.json 만 읽는다).
+    장르에 따라 LoL(pipeline/game/bundle) · 드라마(pipeline/drama/bundle: 옆 파일도 같이, 작품은 work/header.json).
     genre 를 안 주면 work/job.json 의 장르, 없으면 lol."""
     genre, _ = _job(work_dir, genre, None)
     out = work_dir / "analyzer.json"
-    if genre == "drama":  # analyzer.json(본문) + 옆 파일 show · faces · cuts · highlights · run (pipeline/drama/bundle.py)
+    if genre == "drama":  # analyzer.json(본문) + analyzer_fix.json + 옆 파일 show · faces · cuts · highlights · run
         from pipeline.drama import bundle as drama_bundle
 
-        for name, data in drama_bundle.files(work_dir).items():
-            (work_dir / name).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-        return out
+        files = drama_bundle.files(work_dir)
     else:
+        from pipeline import review
         from pipeline.game import bundle
 
-        data = bundle.build(work_dir)
-    out.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        files = {"analyzer.json": bundle.build(work_dir, dict(review.EMPTY)), review.FIX_BUNDLE: build_fix(work_dir, genre)}
+    for name, data in files.items():
+        (work_dir / name).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    from pipeline import scene_index
+
+    scene_index.write(work_dir, genre)  # 검색용 장면 목록 (raw/<영상>/<실행>/scene_index.json 으로 같이 올라감)
     return out
+
+
+def build_fix(work_dir: Path, genre: str) -> dict:
+    """work/review.json 을 적용한 analyzer_fix.json 내용 (단계 결과 work/*.json 으로 조립, 단계는 돌리지 않는다)."""
+    if genre == "drama":
+        from pipeline.drama import bundle as drama_bundle
+
+        return drama_bundle.build(work_dir)
+    from pipeline.game import bundle
+
+    return bundle.build(work_dir)
 
 
 def _peak_rss_mb() -> float:
